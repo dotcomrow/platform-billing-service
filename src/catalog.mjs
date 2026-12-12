@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { validateFulfillmentRules } from "./fulfillment.mjs";
 
 const keyFormat = /^[a-z][a-z0-9-]{0,62}$/;
 const groupFormat = /^[a-z0-9][a-z0-9_.@-]{0,253}$/i;
@@ -52,13 +53,17 @@ export function parseCatalog(apps, { sandbox = false } = {}) {
           !Number.isSafeInteger(plan.minorAmount) || plan.minorAmount < 50 ||
           (plan.trialDays !== undefined && (!Number.isSafeInteger(plan.trialDays) || plan.trialDays < 1)) ||
           plan.currency !== "usd" || !["month", "year"].includes(plan.interval) ||
-          !validGroups(plan.groups) || !new Set([...app.groups, ...plan.groups]).size ||
+          !validGroups(plan.groups) ||
           Object.entries(providerOffers).some(([provider, offer]) => !keyFormat.test(provider) || !hasText(offer)) ||
           (Object.hasOwn(providerOffers, "stripe") && !/^price_[A-Za-z0-9]+$/.test(providerOffers.stripe)) ||
           (sandbox && !Object.keys(providerOffers).length)) {
         throw new Error(`Invalid plan for ${app.key}.`);
       }
-      plans.set(plan.key, { ...plan, providerOffers, groups: [...new Set([...app.groups, ...plan.groups])] });
+      const groups = [...new Set([...app.groups, ...plan.groups])];
+      const fulfillmentRules = plan.fulfillmentRules === undefined
+        ? undefined : validateFulfillmentRules(plan.fulfillmentRules, groups);
+      if (!fulfillmentRules && !groups.length) throw new Error(`Invalid plan for ${app.key}.`);
+      plans.set(plan.key, { ...plan, providerOffers, groups, fulfillmentRules });
     }
     catalog.set(app.key, { ...app, plans });
   }

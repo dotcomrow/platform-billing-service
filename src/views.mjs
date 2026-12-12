@@ -84,6 +84,7 @@ export function profilePage(store, context, { returned, cancel }) {
       const plan = JSON.parse(order.snapshot);
       const groups = store.groups(order.id);
       const messages = store.messages(order.id);
+      const commands = store.commands(order.id).filter(command => command.action !== "grant_group");
       const terms = store.terms(order.id);
       const scheduled = order.state === "active" && terms?.cancel_at;
       const trialEnd = order.state === "active" && terms?.trial_end;
@@ -104,7 +105,10 @@ export function profilePage(store, context, { returned, cancel }) {
           .map(group => `<li>${e(group.group_key)}</li>`).join("")}</ul></details>` : ""}
         ${messages.length ? `<details><summary>Email previews</summary>${messages.map(message =>
           `<h3>${message.kind === "receipt" ? "Receipt preview" : "Getting started"}</h3>
-          <p>${e(message.content)}</p>`).join("")}</details>` : ""}</article>`;
+          <p>${e(message.content)}</p>`).join("")}</details>` : ""}
+        ${commands.length ? `<details><summary>Simulated fulfillment actions</summary><ul>${commands.map(command =>
+          `<li>${command.action === "queue_notification" ? "Notification" : "Application handler"} · ${e(command.target)}</li>`
+        ).join("")}</ul></details>` : ""}</article>`;
     }).join("") || (cancel ? "<p>You have no active subscriptions to cancel.</p>"
       : `<p>Choose an application plan to start a subscription.</p><a class="button" href="${e(context.home)}">Browse plans</a>`)}
     <div class="actions"><a class="button secondary" href="/profile">${cancel ? "View all subscriptions" : "Refresh status"}</a>

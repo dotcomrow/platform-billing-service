@@ -244,7 +244,7 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
       }
       if (order?.state === "active" && parts[2] === "subscription" &&
           method === "POST" && parts.length === 5 && parts[4] === "finish" && store.terms(order.id)?.cancel_at) {
-        store.applySubscription(order.id, order.subscription, false, false);
+        store.applySubscription(order.id, order.subscription, false, false, { canceled: true });
         return redirect(response, "/profile");
       }
     }

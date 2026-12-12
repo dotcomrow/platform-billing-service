@@ -117,7 +117,7 @@ export function stripeSandbox({ key, secret, origin, store, getPortalConfigurati
       const periodEnd = item.current_period_end;
       const cancelAt = subscription.cancel_at ?? (subscription.cancel_at_period_end ? periodEnd : null);
       store.applySubscription(order.id, id, active, paid,
-        { periodEnd, cancelAt, trialEnd, trialVerified: trialCheckout });
+        { periodEnd, cancelAt, trialEnd, trialVerified: trialCheckout, canceled: subscription.status === "canceled" });
     }
   }
 

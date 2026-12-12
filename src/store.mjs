@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import { resolveFulfillmentCommands, validateFulfillmentRules } from "./fulfillment.mjs";
 
 export function openStore(file, mode = "demo") {
   const db = new DatabaseSync(file);
@@ -24,6 +25,11 @@ export function openStore(file, mode = "demo") {
     CREATE TABLE IF NOT EXISTS messages (
       order_id TEXT NOT NULL REFERENCES orders(id), kind TEXT NOT NULL, content TEXT NOT NULL,
       PRIMARY KEY (order_id, kind)
+    );
+    CREATE TABLE IF NOT EXISTS fulfillment_commands (
+      order_id TEXT NOT NULL REFERENCES orders(id), event TEXT NOT NULL,
+      action TEXT NOT NULL, target TEXT NOT NULL,
+      PRIMARY KEY (order_id, event, action, target)
     );
     CREATE TABLE IF NOT EXISTS subscription_terms (
       order_id TEXT PRIMARY KEY REFERENCES orders(id), period_end INTEGER, cancel_at INTEGER, trial_end INTEGER
@@ -64,6 +70,16 @@ export function openStore(file, mode = "demo") {
     `${orders} WHERE account = ? AND app = ? AND state IN ('pending', 'active')`,
     "get", account, app,
   );
+  function recordCommands(order, snapshot, event) {
+    for (const { action, target } of resolveFulfillmentCommands(snapshot, event)) {
+      sql("INSERT OR IGNORE INTO fulfillment_commands VALUES (?, ?, ?, ?)",
+        "run", order.id, event, action, target);
+      if (action === "grant_group") {
+        sql("INSERT OR IGNORE INTO memberships VALUES (?, ?)", "run", order.id, target);
+      }
+    }
+  }
+
   return {
     get, open,
     inUseProviders: () => sql(
@@ -73,10 +89,16 @@ export function openStore(file, mode = "demo") {
     list: account => sql(`${orders} WHERE account = ? ORDER BY rowid DESC`, "all", account),
     groups: id => sql("SELECT group_key FROM memberships WHERE order_id = ? ORDER BY group_key", "all", id),
     messages: id => sql("SELECT kind, content FROM messages WHERE order_id = ? ORDER BY kind", "all", id),
+    commands: id => sql(
+      "SELECT event, action, target FROM fulfillment_commands WHERE order_id = ? ORDER BY rowid",
+      "all", id,
+    ),
     terms: id => sql("SELECT period_end, cancel_at, trial_end FROM subscription_terms WHERE order_id = ?", "get", id),
     reserve(identity, app, plan, provider = defaultProvider) {
       const id = randomUUID();
-      const snapshot = JSON.stringify({ ...plan, appName: app.name, appUrl: app.appUrl });
+      const rules = plan.fulfillmentRules === undefined ? undefined
+        : validateFulfillmentRules(plan.fulfillmentRules, plan.groups);
+      const snapshot = JSON.stringify({ ...plan, fulfillmentRules: rules, appName: app.name, appUrl: app.appUrl });
       sql(`INSERT INTO orders (id, account, email, app, plan, snapshot, provider) VALUES (?,?,?,?,?,?,?)
         ON CONFLICT(account, app) WHERE state IN ('pending', 'active') DO NOTHING`,
         "run", id, identity.account, identity.email, app.key, plan.key, snapshot, provider);
@@ -98,16 +120,23 @@ export function openStore(file, mode = "demo") {
         if (!order || (order.subscription && order.subscription !== subscription)) throw new Error("Order mismatch.");
         const confirmed = order.confirmed || paid || terms?.trialVerified === true;
         const snapshot = JSON.parse(order.snapshot);
+        if (snapshot.fulfillmentRules && order.confirmed && !active && terms?.canceled === true &&
+            ["active", "ended"].includes(order.state)) {
+          recordCommands(order, snapshot, "subscription_canceled");
+        }
+
         if (order.state !== "ended" && order.state !== "expired" && confirmed) {
           sql("UPDATE orders SET provider_subscription = ?, state = ?, confirmed = 1 WHERE id = ?",
             "run", subscription, active ? "active" : "ended", id);
-          if (terms) {
+          if (terms?.periodEnd !== undefined) {
             sql(`INSERT INTO subscription_terms (order_id, period_end, cancel_at, trial_end) VALUES (?,?,?,?)
               ON CONFLICT (order_id) DO UPDATE SET period_end = excluded.period_end,
               cancel_at = excluded.cancel_at, trial_end = excluded.trial_end`,
               "run", id, terms.periodEnd ?? null, terms.cancelAt ?? null, terms.trialEnd ?? null);
           }
-          if (active) {
+          if (active && snapshot.fulfillmentRules) {
+            if (order.state === "pending") recordCommands(order, snapshot, "access_started");
+          } else if (active) {
             for (const group of snapshot.groups) {
               sql("INSERT OR IGNORE INTO memberships VALUES (?,?)", "run", id, group);
             }

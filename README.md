@@ -64,3 +64,32 @@ Directus generates its billing reader token and writes it directly to the Vault 
 The external Keycloak client is `platform-billing-preview` and its exact redirect is `https://billing-preview.suncoast.systems/auth/callback`. Seed `keycloak-client-secret-platform-billing-preview` in Google Secret Manager before syncing Keycloak. The install configurator and billing workload both consume its synced Vault value. Verify the injected Linkerd proxy and its Directus connection before testing managed plan reads.
 
 The sandbox currently records app grants and onboarding email locally. Keeping the Directus offer in draft leaves signup unavailable while the webhook endpoint and health probe are verified. Wire and test actual access provisioning and email delivery before exposing the offer.
+
+### Configure plan fulfillment
+
+In Internal, open **Billing pages**, select an offer, and edit the plan’s
+**Fulfillment rules**. Preview the resolved results before saving. The rules
+are stored with the plan in Directus and snapshotted on each new checkout. Older
+orders and plans that use default fulfillment keep their existing behavior.
+
+- **Access starts** runs after checkout confirms a paid subscription or a
+  verified trial. It can grant the combined group bindings from the plan and
+  application, queue a notification by template key, or record an application
+  handler request.
+- **Cancellation takes effect** runs after the payment adapter confirms
+  cancellation for a previously confirmed subscription. Scheduling a
+  cancellation or pausing a subscription does not trigger this event. The
+  billing service releases its simulated group grants as access ends.
+
+Preview stores each configured command with the subscription transition in
+SQLite. Retries deduplicate by order, event, action and target. The billing
+profile shows simulated notification and application handler requests.
+The sandbox does not run handler code, send notifications, or change real
+Google Workspace membership.
+
+An application handler key identifies reviewed code in an eventual consumer.
+Consumers should resolve keys against an app-scoped registry and use the
+billing account and environment from the order, with the command's composite
+key as the idempotency key. A data cleanup handler also needs to verify
+current entitlement and record ownership before acting. Configuration does
+not provide executable code, a destination URL, or database credentials.

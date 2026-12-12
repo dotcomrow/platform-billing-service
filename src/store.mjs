@@ -1,0 +1,134 @@
+import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+
+export function openStore(file, mode = "demo") {
+  const db = new DatabaseSync(file);
+  const environment = mode === "stripe-sandbox" ? "sandbox" : mode;
+  const defaultProvider = environment === "demo" ? "demo" : "stripe";
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    PRAGMA busy_timeout = 5000;
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE IF NOT EXISTS environment (id INTEGER PRIMARY KEY CHECK(id = 1), mode TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS orders (
+      id TEXT PRIMARY KEY, account TEXT NOT NULL, email TEXT NOT NULL, app TEXT NOT NULL,
+      plan TEXT NOT NULL, snapshot TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
+      customer TEXT, checkout TEXT UNIQUE, subscription TEXT UNIQUE, confirmed INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS one_open_order ON orders(account, app)
+      WHERE state IN ('pending', 'active');
+    CREATE TABLE IF NOT EXISTS memberships (
+      order_id TEXT NOT NULL REFERENCES orders(id), group_key TEXT NOT NULL,
+      PRIMARY KEY (order_id, group_key)
+    );
+    CREATE TABLE IF NOT EXISTS messages (
+      order_id TEXT NOT NULL REFERENCES orders(id), kind TEXT NOT NULL, content TEXT NOT NULL,
+      PRIMARY KEY (order_id, kind)
+    );
+    CREATE TABLE IF NOT EXISTS subscription_terms (
+      order_id TEXT PRIMARY KEY REFERENCES orders(id), period_end INTEGER, cancel_at INTEGER, trial_end INTEGER
+    );
+  `);
+  const sql = (statement, mode, ...parameters) => db.prepare(statement)[mode](...parameters);
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    sql("INSERT OR IGNORE INTO environment VALUES (1, ?)", "run", environment);
+    const existing = sql("SELECT mode FROM environment WHERE id = 1", "get").mode;
+    if (existing !== environment && !(existing === "stripe-sandbox" && environment === "sandbox")) {
+      throw new Error("The database belongs to a different billing mode.");
+    }
+    // Older databases contain only demo or Stripe orders, as recorded in environment.
+    if (!sql("PRAGMA table_info(orders)", "all").some(column => column.name === "provider")) {
+      db.exec(`ALTER TABLE orders ADD COLUMN provider TEXT NOT NULL DEFAULT '${defaultProvider}';
+        ALTER TABLE orders ADD COLUMN provider_checkout TEXT;
+        ALTER TABLE orders ADD COLUMN provider_subscription TEXT;
+        UPDATE orders SET provider_checkout = checkout, provider_subscription = subscription;`);
+    }
+    if (!sql("PRAGMA table_info(subscription_terms)", "all").some(column => column.name === "trial_end")) {
+      db.exec("ALTER TABLE subscription_terms ADD COLUMN trial_end INTEGER");
+    }
+    db.exec(`
+      CREATE UNIQUE INDEX IF NOT EXISTS provider_checkout_id ON orders(provider, provider_checkout);
+      CREATE UNIQUE INDEX IF NOT EXISTS provider_subscription_id ON orders(provider, provider_subscription);
+      COMMIT;
+    `);
+  } catch (error) {
+    db.exec("ROLLBACK");
+    db.close();
+    throw error;
+  }
+  const orders = `SELECT id, account, email, app, plan, snapshot, state, provider, customer,
+    provider_checkout AS checkout, provider_subscription AS subscription, confirmed FROM orders`;
+  const get = id => sql(`${orders} WHERE id = ?`, "get", id);
+  const open = (account, app) => sql(
+    `${orders} WHERE account = ? AND app = ? AND state IN ('pending', 'active')`,
+    "get", account, app,
+  );
+  return {
+    get, open,
+    inUseProviders: () => sql(
+      "SELECT DISTINCT provider FROM orders WHERE state IN ('pending', 'active')", "all",
+    ).map(row => row.provider),
+    subscription: (provider, id) => sql(`${orders} WHERE provider = ? AND provider_subscription = ?`, "get", provider, id),
+    list: account => sql(`${orders} WHERE account = ? ORDER BY rowid DESC`, "all", account),
+    groups: id => sql("SELECT group_key FROM memberships WHERE order_id = ? ORDER BY group_key", "all", id),
+    messages: id => sql("SELECT kind, content FROM messages WHERE order_id = ? ORDER BY kind", "all", id),
+    terms: id => sql("SELECT period_end, cancel_at, trial_end FROM subscription_terms WHERE order_id = ?", "get", id),
+    reserve(identity, app, plan, provider = defaultProvider) {
+      const id = randomUUID();
+      const snapshot = JSON.stringify({ ...plan, appName: app.name, appUrl: app.appUrl });
+      sql(`INSERT INTO orders (id, account, email, app, plan, snapshot, provider) VALUES (?,?,?,?,?,?,?)
+        ON CONFLICT(account, app) WHERE state IN ('pending', 'active') DO NOTHING`,
+        "run", id, identity.account, identity.email, app.key, plan.key, snapshot, provider);
+      return open(identity.account, app.key);
+    },
+    setCustomer(id, customer) {
+      sql("UPDATE orders SET customer = ? WHERE id = ? AND customer IS NULL", "run", customer, id);
+    },
+    setCheckout(id, checkout) {
+      sql("UPDATE orders SET provider_checkout = ? WHERE id = ? AND provider_checkout IS NULL", "run", checkout, id);
+    },
+    expire(id) {
+      sql("UPDATE orders SET state = 'expired' WHERE id = ? AND state = 'pending'", "run", id);
+    },
+    applySubscription(id, subscription, active, paid, terms) {
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        const order = get(id);
+        if (!order || (order.subscription && order.subscription !== subscription)) throw new Error("Order mismatch.");
+        const confirmed = order.confirmed || paid || terms?.trialVerified === true;
+        const snapshot = JSON.parse(order.snapshot);
+        if (order.state !== "ended" && order.state !== "expired" && confirmed) {
+          sql("UPDATE orders SET provider_subscription = ?, state = ?, confirmed = 1 WHERE id = ?",
+            "run", subscription, active ? "active" : "ended", id);
+          if (terms) {
+            sql(`INSERT INTO subscription_terms (order_id, period_end, cancel_at, trial_end) VALUES (?,?,?,?)
+              ON CONFLICT (order_id) DO UPDATE SET period_end = excluded.period_end,
+              cancel_at = excluded.cancel_at, trial_end = excluded.trial_end`,
+              "run", id, terms.periodEnd ?? null, terms.cancelAt ?? null, terms.trialEnd ?? null);
+          }
+          if (active) {
+            for (const group of snapshot.groups) {
+              sql("INSERT OR IGNORE INTO memberships VALUES (?,?)", "run", id, group);
+            }
+            if (paid) {
+              const displayAmount = new Intl.NumberFormat("en-US", {
+                style: "currency", currency: snapshot.currency,
+              }).format(snapshot.minorAmount / 100);
+              sql("INSERT OR IGNORE INTO messages VALUES (?,?,?)", "run", id, "receipt",
+                `Payment recorded for ${snapshot.appName} · ${snapshot.name}. Plan price: ${displayAmount}/${snapshot.interval}.`);
+            }
+            sql("INSERT OR IGNORE INTO messages VALUES (?,?,?)", "run", id, "welcome",
+              `Your ${snapshot.appName} access is ready. Open ${snapshot.appUrl} with the Google account you used at checkout.`);
+          } else {
+            sql("DELETE FROM memberships WHERE order_id = ?", "run", id);
+          }
+        }
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+    },
+  };
+}

@@ -1,0 +1,73 @@
+import { parseCatalog } from "./catalog.mjs";
+
+const imageIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const imageTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/avif", "image/gif"]);
+const imagePath = id => `/assets/billing/${id}`;
+
+export function directusCatalog({ baseUrl, token, sandbox }, request = fetch) {
+  const base = new URL(baseUrl);
+  if (base.protocol !== "https:" || base.username || base.password || base.pathname !== "/" ||
+      base.hash || base.search || !token) throw new Error("Configure the HTTPS Directus origin and scoped billing reader token.");
+
+  async function read(path, params) {
+    const url = new URL(path, base);
+    if (params) url.search = new URLSearchParams(params);
+    const response = await request(url, {
+      headers: { Authorization: `Bearer ${token}`, "Cache-Control": "no-store" },
+      redirect: "error", signal: AbortSignal.timeout(6000),
+    });
+    if (!response.ok) throw new Error("Billing configuration could not be read.");
+    return response;
+  }
+
+  async function catalog(slug) {
+    const response = await read("/items/cms_billing_pages", {
+      fields: "slug,name,status,description,image_id,image_alt,app_url,required_groups,plans",
+      "filter[status][_eq]": "published", ...(slug ? { "filter[slug][_eq]": slug } : {}),
+      sort: "name", limit: slug ? "1" : "100", _: Date.now().toString(),
+    });
+    const { data } = await response.json();
+    const records = data.filter(row => row.status === "published" && (!slug || row.slug === slug));
+    return parseCatalog(records.map(row => {
+      if (!imageIdPattern.test(row.image_id)) throw new Error("The billing page needs a managed Directus image.");
+      return {
+        key: row.slug, name: row.name, description: row.description,
+        image: imagePath(row.image_id), imageAlt: row.image_alt,
+        appUrl: row.app_url, groups: row.required_groups, plans: row.plans,
+      };
+    }), { sandbox });
+  }
+
+  async function portalConfiguration(expectedOrigin) {
+    const response = await read("/items/cms_billing_settings/preview", {
+      fields: "billing_origin,stripe_portal_configuration_id", _: Date.now().toString(),
+    });
+    const { data } = await response.json();
+    if (data.billing_origin !== expectedOrigin || !/^bpc_[A-Za-z0-9]+$/.test(data.stripe_portal_configuration_id)) {
+      throw new Error("The billing origin or Stripe portal configuration does not match the sandbox deployment.");
+    }
+    return data.stripe_portal_configuration_id;
+  }
+
+  async function asset(id) {
+    if (!imageIdPattern.test(id)) return null;
+    const reference = await read("/items/cms_billing_pages", {
+      fields: "image_id,status", limit: "1", "filter[status][_eq]": "published", "filter[image_id][_eq]": id,
+      _: Date.now().toString(),
+    });
+    const { data } = await reference.json();
+    if (!data.some(row => row.status === "published" && row.image_id === id)) return null;
+    const response = await read(`/assets/${id}`);
+    const type = response.headers.get("content-type")?.split(";")[0];
+    if (!imageTypes.has(type)) return null;
+    const chunks = [];
+    let size = 0;
+    for await (const chunk of response.body) {
+      size += chunk.byteLength;
+      if (size > 8 * 1024 * 1024) throw new Error("Billing image exceeds 8 MB.");
+      chunks.push(chunk);
+    }
+    return { type, content: Buffer.concat(chunks) };
+  }
+  return { catalog, portalConfiguration, asset };
+}

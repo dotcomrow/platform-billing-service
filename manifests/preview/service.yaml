@@ -63,6 +63,8 @@ spec:
               value: /var/lib/billing/billing.sqlite
             - name: BILLING_DIRECTUS_URL
               value: http://directus-service.directus.svc.cluster.local:8055
+            - name: BILLING_DIRECTUS_TOKEN_FILE
+              value: /run/billing-directus/token
             - name: OIDC_ISSUER
               value: https://auth.suncoast.systems/realms/external
             - name: OIDC_CLIENT_ID
@@ -107,7 +109,16 @@ spec:
           volumeMounts:
             - name: billing-data
               mountPath: /var/lib/billing
+            - name: directus-token
+              mountPath: /run/billing-directus
+              readOnly: true
       volumes:
+        - name: directus-token
+          secret:
+            secretName: platform-billing-preview-runtime
+            items:
+              - key: BILLING_DIRECTUS_TOKEN
+                path: token
         - name: billing-data
           persistentVolumeClaim:
             claimName: platform-billing-preview

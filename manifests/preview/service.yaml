@@ -1,0 +1,113 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: platform-billing-preview
+  annotations:
+    argocd.argoproj.io/sync-options: Prune=false,Delete=false
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: platform-billing-preview
+spec:
+  selector:
+    app.kubernetes.io/name: platform-billing-preview
+  ports:
+    - name: http
+      port: 4311
+      targetPort: http
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: platform-billing-preview
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: platform-billing-preview
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: platform-billing-preview
+      annotations:
+        linkerd.io/inject: enabled
+    spec:
+      securityContext:
+        fsGroup: 1000
+      imagePullSecrets:
+        - name: platform-billing-preview-registry
+      containers:
+        - name: billing
+          # Argo supplies the digest of the reviewed preview release when activating this application.
+          image: ghcr.io/dotcomrow/platform-billing-service:preview-unconfigured
+          ports:
+            - containerPort: 4311
+              name: http
+          env:
+            - name: BILLING_ORIGIN
+              value: https://billing-preview.suncoast.systems
+            - name: BILLING_MODE
+              value: sandbox
+            - name: BILLING_BIND_HOST
+              value: 0.0.0.0
+            - name: BILLING_DB
+              value: /var/lib/billing/billing.sqlite
+            - name: BILLING_DIRECTUS_URL
+              value: http://directus-service.directus.svc.cluster.local:8055
+            - name: OIDC_ISSUER
+              value: https://auth.suncoast.systems/realms/external
+            - name: OIDC_CLIENT_ID
+              value: platform-billing-preview
+            - name: BILLING_ACCOUNT_URL
+              value: https://auth.suncoast.systems/realms/external/account/
+          envFrom:
+            - secretRef:
+                name: platform-billing-preview-runtime
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
+            seccompProfile:
+              type: RuntimeDefault
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            readOnlyRootFilesystem: true
+          startupProbe:
+            httpGet: &health
+              path: /healthz
+              port: http
+              httpHeaders:
+                - name: Host
+                  value: billing-preview.suncoast.systems
+            periodSeconds: 4
+            failureThreshold: 15
+          readinessProbe:
+            httpGet: *health
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: *health
+            periodSeconds: 20
+          resources:
+            requests:
+              cpu: 25m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: billing-data
+              mountPath: /var/lib/billing
+      volumes:
+        - name: billing-data
+          persistentVolumeClaim:
+            claimName: platform-billing-preview

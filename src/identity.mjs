@@ -3,6 +3,7 @@ import * as oidc from "openid-client";
 
 const token = () => randomBytes(32).toString("base64url");
 const lifetime = 2 * 60 * 60 * 1000;
+const emailAddress = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export async function createIdentity({ sandbox, origin, settings }) {
   const cookie = origin.startsWith("https:") ? "__Host-suncoast-billing" : "suncoast-billing";
@@ -10,6 +11,12 @@ export async function createIdentity({ sandbox, origin, settings }) {
   const sessions = new Map();
   const write = (response, value, maxAge) => response.setHeader("Set-Cookie",
     `${cookie}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`);
+  const allowedEmails = new Set((settings.BILLING_PREVIEW_TEST_EMAILS ?? "").split(",")
+    .map(email => email.trim().toLowerCase()).filter(Boolean));
+  if ([...allowedEmails].some(email => !emailAddress.test(email)) ||
+      (sandbox && secure && !allowedEmails.size)) {
+    throw new Error("Configure the allowed test email addresses for hosted sandbox sign-in.");
+  }
   let provider;
   if (sandbox) {
     if (!settings.OIDC_ISSUER || !settings.OIDC_CLIENT_ID || !settings.OIDC_CLIENT_SECRET ||
@@ -72,8 +79,11 @@ export async function createIdentity({ sandbox, origin, settings }) {
       });
       const claims = result.claims();
       if (!claims?.sub || claims.email_verified !== true ||
-          typeof claims.email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(claims.email)) {
+          typeof claims.email !== "string" || !emailAddress.test(claims.email)) {
         throw new Error("A verified Google email is required.");
+      }
+      if (allowedEmails.size && !allowedEmails.has(claims.email.toLowerCase())) {
+        throw new Error("This account is not configured for sandbox checkout.");
       }
       save(res, { account: JSON.stringify([claims.iss, claims.sub]), email: claims.email }, lifetime);
       return flow.after;

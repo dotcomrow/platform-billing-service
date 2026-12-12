@@ -18,6 +18,8 @@ The billing service separates sandbox mode from processor selection. Set `BILLIN
 
 - `BILLING_DIRECTUS_URL` and `BILLING_DIRECTUS_TOKEN`: the trusted Directus origin and a service credential restricted to published `cms_billing_pages`, the `cms_billing_settings/preview` row, and the public billing image folder. The Internal app authors both collections. The customer signup link is `/signup/<slug>`; put that link on the future product page. Draft and archived pages are excluded server-side.
 - `BILLING_CATALOG`: alternative standalone sandbox catalog file. Put each plan's sandbox offer ID in its `providerOffers` object, keyed by the processor ID. For Stripe that is a `price_…` ID under `stripe`. Existing Directus plans and file catalogs can keep using `stripePrice`. The server checks currency, amount and interval against Stripe before creating a checkout. If using a file catalog, configure the portal with `STRIPE_PORTAL_CONFIGURATION_ID`; Directus mode takes the ID from the Internal app instead.
+- Kubernetes can use `http://directus-service.directus.svc.cluster.local:8055` for `BILLING_DIRECTUS_URL` when both pods are meshed with Linkerd. Verify mutual TLS before configuring the scoped token. This exception applies only to the sandbox and this exact service origin.
+- `BILLING_PREVIEW_TEST_EMAILS`: comma-separated verified Google test addresses. Hosted sandbox startup requires this setting, and only these addresses can complete sign-in. Keep this list in the sandbox runtime secret.
 - `BILLING_DB`: a sandbox-only SQLite path. Run one process with a persistent volume for a hosted sandbox.
 - `BILLING_ORIGIN`: the origin used for Checkout and auth callbacks. The server listens on loopback by default. Set `BILLING_BIND_HOST=0.0.0.0` for a container behind an HTTPS sandbox ingress that preserves the configured Host.
 - `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`: sandbox API and endpoint signing credentials.
@@ -41,3 +43,23 @@ For HTTP probes, use `/healthz` with the configured hostname in the `Host` heade
 Stripe is the first implemented adapter. To add a provider, register its adapter with its own checkout, cancellation, and verified webhook methods, along with any hosted billing page it offers. Give it a dedicated webhook endpoint at `/webhooks/<provider>` and add its offer IDs to the plans. Keep the plan's app URL and access groups in the existing catalog.
 
 After verifying the new adapter in its sandbox, change `BILLING_CHECKOUT_PROVIDER` and restart the billing service. That setting applies to new orders. Existing orders and subscriptions keep their original processor and offer, including if you switch back. Retain the original credentials and webhook registrations while that provider has pending or active orders. Startup rejects a configuration that would leave those orders without a processor. Older preview databases preserve their original references when opened by the updated service.
+
+### Kubernetes rollout
+
+The Kustomize base at `manifests/preview` is intentionally unregistered in Argo CD until the preview image and credentials are ready. When registering it, use the reviewed `prod` revision and override the container image by digest in the Argo application. The base's placeholder tag must never be published.
+
+Create each entry in the platform's Google Secret Manager project with the exact ID below. Set its payload to the raw value. The existing sync copies it to Vault at `secret/data/<ID>` and stores the payload under `value`. External Secrets reads those Vault entries through `vault-store`.
+
+| Google Secret Manager ID | Payload |
+| --- | --- |
+| `platform-billing-preview-stripe-secret-key` | Signal Sandbox API secret key |
+| `platform-billing-preview-stripe-webhook-secret` | Signing secret for the sandbox billing webhook endpoint |
+| `platform-billing-preview-oidc-client-secret` | External Keycloak client secret |
+| `platform-billing-preview-directus-token` | Scoped read-only Directus billing token |
+| `platform-billing-preview-test-emails` | Comma-separated Google test addresses |
+| `platform-billing-preview-ghcr-username` | Approved GitHub image-pull identity |
+| `platform-billing-preview-ghcr-token` | Token with pull access to the private billing image |
+
+The external Keycloak client is `platform-billing-preview` and its exact redirect is `https://billing-preview.suncoast.systems/auth/callback`. Verify the injected Linkerd proxy and its Directus connection before testing managed plan reads.
+
+The sandbox currently records app grants and onboarding email locally. Keeping the Directus offer in draft leaves signup unavailable while the webhook endpoint and health probe are verified. Wire and test actual access provisioning and email delivery before exposing the offer.

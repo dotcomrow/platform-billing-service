@@ -8,6 +8,7 @@ import Stripe from "stripe";
 import { offerFor, readCatalog } from "../src/catalog.mjs";
 import { stripeSandbox } from "../src/checkout.mjs";
 import { directusCatalog } from "../src/directus-catalog.mjs";
+import { createIdentity } from "../src/identity.mjs";
 import { billingProviders } from "../src/providers.mjs";
 import { openStore } from "../src/store.mjs";
 
@@ -149,6 +150,31 @@ test("Directus supplies only published signup data and only images attached to p
   assert.equal(paths.filter(path => path.startsWith("/assets/")).length, 1);
   assert.equal(await cms.portalConfiguration("https://billing-preview.suncoast.systems"), "bpc_fixture");
   await assert.rejects(cms.portalConfiguration("https://other.suncoast.systems"));
+});
+
+test("sandbox Directus reader accepts only the expected service for meshed HTTP", async () => {
+  const baseUrl = "http://directus-service.directus.svc.cluster.local:8055";
+  const token = "test-token";
+  const auth = async (url, options) => {
+    assert.equal(url.origin, baseUrl);
+    assert.equal(options.headers.Authorization, "Bearer test-token");
+    assert.equal(options.redirect, "error");
+    return Response.json({ data: [] });
+  };
+  const cms = directusCatalog({ baseUrl, token, sandbox: true }, auth);
+  assert.equal((await cms.catalog()).size, 0);
+  assert.throws(() => directusCatalog({ baseUrl, token, sandbox: false }), /trusted Directus origin/);
+  assert.throws(() => directusCatalog({ baseUrl: "http://cms.invalid", token, sandbox: true }),
+    /trusted Directus origin/);
+  assert.throws(() => directusCatalog({ baseUrl: baseUrl + "/other", token, sandbox: true }),
+    /trusted Directus origin/);
+});
+
+test("hosted sandbox refuses to start without a valid test-account allowlist", async () => {
+  const origin = "https://billing-preview.suncoast.systems";
+  await assert.rejects(createIdentity({ origin, sandbox: true, settings: {} }), /allowed test email/);
+  await assert.rejects(createIdentity({ origin, sandbox: true,
+    settings: { BILLING_PREVIEW_TEST_EMAILS: "tester@example.test,broken" } }), /allowed test email/);
 });
 
 test("sandbox fulfillment checks the authoritative checkout and closes access after cancellation", async () => {

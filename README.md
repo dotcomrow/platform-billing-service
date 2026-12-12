@@ -1,2 +1,43 @@
-# platform-billing-service
-Suncoast application subscription checkout service
+# Suncoast billing preview
+
+Open `http://127.0.0.1:4311/` and choose the 1 GB Research plan. In demo mode, **Simulate successful payment** opens the subscriptions details with the plan, billing period, the two group memberships it would grant, and receipt and getting-started email previews. Use **Review cancellation** to review and schedule the cancellation. **Simulate end of billing period** demonstrates that access ends and subscription history remains.
+
+Run with Node.js 24 or later:
+
+```sh
+npm ci
+npm test
+npm start
+```
+
+The app catalog configures each application's name, description, image, URL, base groups, and plans. The bundled catalog offers only the 1 GB Research tier at an illustrative USD monthly price. Initial billing is a fixed monthly or annual subscription. Metered consumption, tier switching, taxes and real delivery are outside this preview. The bundled Research image is read from the adjacent workspace.
+
+## Stripe sandbox
+
+The billing service separates sandbox mode from processor selection. Set `BILLING_MODE=sandbox` and `BILLING_CHECKOUT_PROVIDER=stripe` to use Stripe-hosted Checkout and the Stripe billing portal. Existing `BILLING_MODE=stripe-sandbox` configurations still work. Configure these values on the server from approved secret storage:
+
+- `BILLING_DIRECTUS_URL` and `BILLING_DIRECTUS_TOKEN`: the trusted Directus origin and a service credential restricted to published `cms_billing_pages`, the `cms_billing_settings/preview` row, and the public billing image folder. The Internal app authors both collections. The customer signup link is `/signup/<slug>`; put that link on the future product page. Draft and archived pages are excluded server-side.
+- `BILLING_CATALOG`: alternative standalone sandbox catalog file. Put each plan's sandbox offer ID in its `providerOffers` object, keyed by the processor ID. For Stripe that is a `price_…` ID under `stripe`. Existing Directus plans and file catalogs can keep using `stripePrice`. The server checks currency, amount and interval against Stripe before creating a checkout. If using a file catalog, configure the portal with `STRIPE_PORTAL_CONFIGURATION_ID`; Directus mode takes the ID from the Internal app instead.
+- `BILLING_DB`: a sandbox-only SQLite path. Run one process with a persistent volume for a hosted sandbox.
+- `BILLING_ORIGIN`: the origin used for Checkout and auth callbacks. The server listens on loopback by default. Set `BILLING_BIND_HOST=0.0.0.0` for a container behind an HTTPS sandbox ingress that preserves the configured Host.
+- `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`: sandbox API and endpoint signing credentials.
+- `OIDC_ISSUER`, `OIDC_CLIENT_ID`, and `OIDC_CLIENT_SECRET`: the trusted Suncoast external client configured for Google-only sign-in. Register `/auth/callback` on the configured origin with the identity provider.
+- `BILLING_ACCOUNT_URL`: the Suncoast external Keycloak Account Console URL used for the return-to-profile link. The Account Console sends users to `/profile` to review subscriptions or `/profile?view=cancel` to choose a subscription to cancel. Both entry points start external-realm sign-in if needed and return to the selected view using server-held OIDC state.
+
+Point a Stripe sandbox webhook at `POST /webhooks/stripe` with Checkout completed, asynchronous success/failure, expiration, and subscription updated/deleted/paused events. Set the sandbox Customer Portal to allow end-of-period cancellation, payment methods and invoice history. Keep plan switching disabled. The profile cancellation review hands confirmation off to Stripe, and the webhook updates the profile after confirmation. A redirect back from Checkout cannot activate the plan. Fulfillment requires a signed Stripe event, and the server re-reads the Checkout Session and checks the linked subscription, customer and price. Application access follows the verified sign-in email stored at checkout.
+
+Plans can set `trialDays` to the duration of a free trial. Stripe Checkout collects a card at signup. A verified zero-charge Checkout Session for a subscription in `trialing` state starts app access without recording a paid receipt. The Profile page shows when the first scheduled charge is due.
+
+Both modes use a local membership ledger and a simulated email outbox. The production handoff is to store catalog content in Directus, use Google Groups/Cloud Identity with explicit billing group bindings, and queue a Directus-backed onboarding template through the notification service. Stripe owns payment receipts and invoice history. Before enabling customer access, verify external test-user group membership and access after sign-in, cancellation without removing pre-existing or separately granted memberships, and receipt and onboarding delivery in a controlled test. This preview rejects live Stripe keys.
+
+### Sandbox container
+
+Build with `docker build -t suncoast-billing-preview .`. Use the HTTPS sandbox origin and Directus catalog settings above. The image runs as the unprivileged `node` user on port `4311`. Mount a persistent volume writable by UID and GID `1000` at `/var/lib/billing`. Use one replica and stop the old instance before starting a replacement, since the database and OIDC flow state are managed by a single process.
+
+For HTTP probes, use `/healthz` with the configured hostname in the `Host` header. A successful probe confirms the process started with its configured database and OIDC discovery. Verify Stripe webhook delivery and Directus page loading separately before exposing signup.
+
+## Changing the checkout provider
+
+Stripe is the first implemented adapter. To add a provider, register its adapter with its own checkout, cancellation, and verified webhook methods, along with any hosted billing page it offers. Give it a dedicated webhook endpoint at `/webhooks/<provider>` and add its offer IDs to the plans. Keep the plan's app URL and access groups in the existing catalog.
+
+After verifying the new adapter in its sandbox, change `BILLING_CHECKOUT_PROVIDER` and restart the billing service. That setting applies to new orders. Existing orders and subscriptions keep their original processor and offer, including if you switch back. Retain the original credentials and webhook registrations while that provider has pending or active orders. Startup rejects a configuration that would leave those orders without a processor. Older preview databases preserve their original references when opened by the updated service.

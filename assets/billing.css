@@ -1,0 +1,54 @@
+:root { color-scheme: light; --ink: #13283a; --muted: #526677; --line: #d5e3e9; --navy: #0e2c43; --teal: #006874; --page: #f5f9fb; background: var(--page); color: var(--ink); font: 17px/1.55 system-ui, sans-serif; }
+* { box-sizing: border-box; }
+body, h1, h2, h3, p, form { margin: 0; }
+a { color: var(--teal); text-underline-offset: .2em; }
+button { font: inherit; cursor: pointer; }
+:focus-visible { outline: 3px solid #bc621b; outline-offset: 4px; }
+.wrap { width: min(100% - 2rem, 1120px); margin-inline: auto; }
+.site-header { background: #fff; border-bottom: 1px solid var(--line); }
+.topbar, .footer { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+.topbar { min-height: 68px; }
+.brand { display: flex; align-items: center; gap: .6rem; color: var(--navy); text-decoration: none; font-weight: 750; letter-spacing: -.02em; }
+.brand-mark { width: 25px; height: 25px; border-radius: 50%; background: linear-gradient(155deg, #f2a94f 0 39%, #eaf8f8 40% 48%, #008697 49% 65%, #0d405c 66% 100%); }
+.nav-link { font-size: .86rem; font-weight: 700; }
+.notice { display: flex; align-items: center; gap: .55rem; margin: 1rem 0; color: #385b61; font-size: .82rem; }
+.dot { width: .5rem; height: .5rem; border-radius: 50%; background: #00838c; flex: 0 0 auto; }
+.hero { overflow: hidden; border-radius: 22px; background: var(--navy); color: #fff; }
+.hero-copy { padding: clamp(1.3rem, 4.7vw, 3.4rem); align-self: center; }
+.eyebrow { color: var(--teal); font-size: .73rem; font-weight: 800; letter-spacing: .11em; text-transform: uppercase; }
+.hero .eyebrow { color: #91dee1; }
+h1 { font-size: clamp(2rem, 5vw, 4rem); letter-spacing: -.055em; line-height: 1.03; margin: .42rem 0 .7rem; overflow-wrap: anywhere; }
+h2 { font-size: clamp(1.4rem, 3.5vw, 2.05rem); line-height: 1.16; letter-spacing: -.035em; }
+h3 { font-size: 1.15rem; }
+.hero-copy > p:not(.eyebrow) { max-width: 36ch; color: #d8e9f1; }
+.jump { display: inline-block; margin-top: 1rem; color: #a0f0ed; font-size: .9rem; font-weight: 750; }
+.hero-art { min-width: 0; }
+.hero-art img { display: block; width: 100%; height: clamp(150px, 45vw, 300px); object-fit: cover; }
+.section-heading { margin: 1.7rem 0 1.2rem; }
+.section-heading p, .fine-print, .plan-description { color: var(--muted); }
+.section-heading p { margin-top: .4rem; }
+.plan-grid { display: grid; gap: 1rem; }
+.plan, .panel { background: #fff; border: 1px solid var(--line); border-radius: 17px; padding: clamp(1rem, 2.7vw, 1.5rem); }
+.plan { display: flex; flex-direction: column; }
+.plan ul { padding-left: 1.15rem; margin: .85rem 0 1.2rem; }
+.plan form, .plan > a { margin-top: auto; }
+.plan .button { width: 100%; }
+.price { font-size: 2.35rem; font-weight: 780; letter-spacing: -.05em; line-height: 1.15; margin: .33rem 0; }
+.price span { font-size: .95rem; font-weight: 500; color: var(--muted); letter-spacing: 0; }
+.button { display: inline-flex; justify-content: center; align-items: center; min-height: 46px; padding: .5rem 1rem; border: 1px solid transparent; border-radius: 9px; background: var(--teal); color: white; text-decoration: none; font-weight: 700; font-size: .94rem; }
+.button:hover { background: #005761; }
+.button.secondary { background: #fff; color: var(--teal); border-color: #79a7ad; }
+.fine-print { font-size: .84rem; margin: 1rem 0; }
+.panel { max-width: 760px; margin-bottom: 1rem; }
+.panel p { margin: .45rem 0; overflow-wrap: anywhere; }
+.panel form, details { margin-top: .75rem; }
+summary { cursor: pointer; font-weight: 700; color: var(--teal); }
+.actions, .app-nav { display: flex; flex-wrap: wrap; gap: .65rem; align-items: center; margin-block: 1rem; }
+.actions form { margin: 0; }
+.footer { margin-top: 2rem; padding-block: 1.1rem; border-top: 1px solid var(--line); color: var(--muted); font-size: .8rem; }
+@media (min-width: 720px) {
+  .hero { display: grid; grid-template-columns: 1.06fr 1fr; }
+  .hero-art img { height: 100%; min-height: 310px; }
+  .plan-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .plan-grid.single-plan { grid-template-columns: minmax(0, 26rem); }
+}

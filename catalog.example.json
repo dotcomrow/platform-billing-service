@@ -1,0 +1,16 @@
+{
+  "apps": [
+    {
+      "key": "research",
+      "name": "Suncoast Research",
+      "description": "Collect sources, organize evidence, and keep your research in one workspace.",
+      "image": "/assets/research.jpg",
+      "imageAlt": "Suncoast Research evidence workspace artwork",
+      "appUrl": "https://research.suncoast.systems/",
+      "groups": ["research_application_users"],
+      "plans": [
+        {"key": "storage-1gb", "name": "Starter", "description": "For a personal research library.", "storage": "1 GB", "minorAmount": 900, "currency": "usd", "interval": "month", "groups": ["suncoast-research-storage-1gb"]}
+      ]
+    }
+  ]
+}

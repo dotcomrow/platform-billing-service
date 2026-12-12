@@ -1,0 +1,187 @@
+import Stripe from "stripe";
+import { offerFor } from "./catalog.mjs";
+
+const provider = "stripe";
+
+const completionEvents = new Set(["checkout.session.completed", "checkout.session.async_payment_succeeded"]);
+const terminationEvents = new Set(["checkout.session.expired", "checkout.session.async_payment_failed"]);
+const subscriptionEvents = new Set([
+  "customer.subscription.updated", "customer.subscription.deleted", "customer.subscription.paused",
+]);
+const entitledStatuses = new Set(["active", "past_due"]);
+const endedStatuses = new Set(["canceled", "unpaid", "incomplete_expired", "paused"]);
+
+export function stripeSandbox({ key, secret, origin, store, getPortalConfiguration }, client) {
+  if (!/^(sk|rk)_test_/.test(key ?? "") || !/^whsec_/.test(secret ?? "")) {
+    throw new Error("Stripe test credentials and a webhook signing secret are required.");
+  }
+  const stripe = client ?? new Stripe(key, { timeout: 12000, maxNetworkRetries: 1 });
+
+  async function validatePrice(plan) {
+    const offer = offerFor(plan, provider);
+    if (!offer) throw new Error("The plan has no Stripe price.");
+    const price = await stripe.prices.retrieve(offer);
+    if (!price.active || price.livemode || price.unit_amount !== plan.minorAmount ||
+        price.currency !== plan.currency || price.recurring?.interval !== plan.interval ||
+        price.recurring.interval_count !== 1 || price.recurring.usage_type !== "licensed" ||
+        price.billing_scheme !== "per_unit") {
+      throw new Error("The configured offer does not match its Stripe sandbox Price.");
+    }
+  }
+
+  async function checkout(order) {
+    assertProvider(order);
+    if (order.checkout) {
+      const existing = await stripe.checkout.sessions.retrieve(order.checkout);
+      return existing.status === "open" && existing.url ? existing.url : `${origin}/profile`;
+    }
+    await validPortalConfiguration();
+    const plan = JSON.parse(order.snapshot);
+    await validatePrice(plan);
+    let customer = order.customer;
+    if (!customer) {
+      const created = await stripe.customers.create(
+        { email: order.email },
+        { idempotencyKey: `suncoast-billing-customer-${order.id}` },
+      );
+      customer = created.id;
+      store.setCustomer(order.id, customer);
+    }
+    const session = await stripe.checkout.sessions.create({
+      customer,
+      mode: "subscription",
+      allowed_payment_method_types: ["card"],
+      ...(plan.trialDays ? {
+        payment_method_collection: "always",
+        subscription_data: { trial_period_days: plan.trialDays },
+      } : {}),
+      line_items: [{ price: offerFor(plan, provider), quantity: 1 }],
+      client_reference_id: order.id,
+      metadata: { suncoast_order: order.id },
+      success_url: `${origin}/profile?return=checkout`,
+      cancel_url: `${origin}/signup/${order.app}`,
+    }, { idempotencyKey: `suncoast-billing-checkout-${order.id}` });
+    if (session.livemode || !session.url) throw new Error("Sandbox Checkout did not return a payment URL.");
+    store.setCheckout(order.id, session.id);
+    return session.url;
+  }
+
+  async function validPortalConfiguration() {
+    const configuration = await getPortalConfiguration?.();
+    if (configuration) {
+      const config = await stripe.billingPortal.configurations.retrieve(configuration);
+      if (config.livemode || !config.active || config.login_page.enabled ||
+          config.features.customer_update.allowed_updates.includes("email") ||
+          !config.features.subscription_cancel.enabled ||
+          config.features.subscription_cancel.mode !== "at_period_end" ||
+          config.features.subscription_update.enabled || !config.features.invoice_history.enabled) {
+        throw new Error("The Stripe sandbox portal configuration does not match the billing policy.");
+      }
+    }
+    return configuration;
+  }
+
+  async function portal(order, cancel = false) {
+    assertProvider(order);
+    const returnUrl = `${origin}/profile?return=portal`;
+    const configuration = await validPortalConfiguration();
+    const session = await stripe.billingPortal.sessions.create({
+      customer: order.customer, return_url: returnUrl,
+      ...(configuration ? { configuration } : {}),
+      ...(cancel ? { flow_data: {
+        type: "subscription_cancel",
+        subscription_cancel: { subscription: order.subscription },
+        after_completion: { type: "redirect", redirect: { return_url: returnUrl } },
+      } } : {}),
+    });
+    if (session.livemode || !session.url) throw new Error("Sandbox portal did not return a URL.");
+    return session.url;
+  }
+
+  async function syncSubscription(order, id, { paid = false, trialCheckout = false } = {}) {
+    const subscription = await stripe.subscriptions.retrieve(id);
+    if (subscription.livemode || subscription.customer !== order.customer) throw new Error("Subscription mismatch.");
+    const plan = JSON.parse(order.snapshot);
+    const expected = offerFor(plan, provider);
+    const [item] = subscription.items.data;
+    if (subscription.items.has_more || subscription.items.data.length !== 1 ||
+        item.price.id !== expected || item.quantity !== 1) {
+      throw new Error("Subscription price changed outside the supported cancellation-only portal.");
+    }
+    const trialEnd = subscription.status === "trialing" && plan.trialDays &&
+      Number.isSafeInteger(subscription.trial_end) ? subscription.trial_end : null;
+    const trialActive = trialEnd !== null && trialEnd > Date.now() / 1000;
+    if (trialCheckout && !trialActive) return;
+    const active = trialActive || entitledStatuses.has(subscription.status);
+    if (active || endedStatuses.has(subscription.status)) {
+      const periodEnd = item.current_period_end;
+      const cancelAt = subscription.cancel_at ?? (subscription.cancel_at_period_end ? periodEnd : null);
+      store.applySubscription(order.id, id, active, paid,
+        { periodEnd, cancelAt, trialEnd, trialVerified: trialCheckout });
+    }
+  }
+
+  function verifyEvent(raw, signature) {
+    const event = stripe.webhooks.constructEvent(raw, signature, secret);
+    if (event.livemode !== false) throw new Error("Expected a sandbox event.");
+    return event;
+  }
+
+  function assertProvider(order) {
+    if (order.provider !== provider) throw new Error("Order belongs to a different payment provider.");
+  }
+
+  async function handleEvent(event) {
+    const object = event.data.object;
+    if (completionEvents.has(event.type) || terminationEvents.has(event.type)) {
+      const id = object.metadata?.suncoast_order;
+      if (typeof id !== "string") return;
+      const order = store.get(id);
+      if (!order || order.provider !== provider) return;
+      if (!order.checkout) throw new Error("Checkout registration has not finished.");
+      if (order.checkout !== object.id) throw new Error("Checkout mismatch.");
+      const session = await stripe.checkout.sessions.retrieve(order.checkout, { expand: ["line_items"] });
+      if (session.livemode || session.mode !== "subscription" || session.customer !== order.customer ||
+          session.client_reference_id !== order.id) throw new Error("Checkout ownership mismatch.");
+      if (session.status === "expired" || (event.type === "checkout.session.async_payment_failed" &&
+          session.payment_status !== "paid")) {
+        store.expire(order.id);
+        return;
+      }
+      if (session.status !== "complete") return;
+      const plan = JSON.parse(order.snapshot);
+      const paid = !plan.trialDays && session.payment_status === "paid";
+      const trialCheckout = Boolean(plan.trialDays) && session.payment_method_collection === "always" &&
+        session.amount_total === 0 && ["no_payment_required", "paid"].includes(session.payment_status);
+      if (!paid && !trialCheckout) return;
+      const expected = offerFor(plan, provider);
+      const [line] = session.line_items?.data ?? [];
+      if (session.line_items?.has_more || session.line_items?.data.length !== 1 ||
+          line?.price?.id !== expected || line.quantity !== 1 || typeof session.subscription !== "string") {
+        throw new Error("Checkout price or subscription mismatch.");
+      }
+      await syncSubscription(order, session.subscription, { paid, trialCheckout });
+    } else if (subscriptionEvents.has(event.type)) {
+      const order = store.subscription(provider, object.id);
+      if (order) await syncSubscription(order, object.id);
+    }
+  }
+
+  // Serialize delivery in this one-process preview so a concurrently fetched
+  // older Stripe snapshot cannot overwrite a newer entitlement transition.
+  let queue = Promise.resolve();
+  return {
+    id: provider,
+    label: "Stripe",
+    origins: ["https://checkout.stripe.com", "https://billing.stripe.com"],
+    checkout,
+    portal,
+    cancel: order => portal(order, true),
+    verifyWebhook: (raw, headers) => verifyEvent(raw, headers["stripe-signature"]),
+    handleEvent(event) {
+      const work = queue.then(() => handleEvent(event));
+      queue = work.catch(() => {});
+      return work;
+    },
+  };
+}

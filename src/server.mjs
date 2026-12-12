@@ -1,0 +1,256 @@
+import { createServer } from "node:http";
+import { createReadStream, existsSync } from "node:fs";
+import { readCatalog } from "./catalog.mjs";
+import { directusCatalog } from "./directus-catalog.mjs";
+import { stripeSandbox } from "./checkout.mjs";
+import { createIdentity } from "./identity.mjs";
+import { billingProviders } from "./providers.mjs";
+import { openStore } from "./store.mjs";
+import { cancellationPage, catalogPage, demoCheckout, layout, profilePage } from "./views.mjs";
+
+const settings = process.env;
+const mode = settings.BILLING_MODE ?? "demo";
+if (!["demo", "sandbox", "stripe-sandbox"].includes(mode)) throw new Error("Choose demo or sandbox.");
+const sandbox = mode !== "demo";
+const port = Number(settings.PORT ?? 4311);
+if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid preview port.");
+const local = `http://127.0.0.1:${port}`;
+const base = new URL(settings.BILLING_ORIGIN ?? local);
+if (base.href !== `${base.origin}/` || (base.origin !== local && (!sandbox || base.protocol !== "https:"))) {
+  throw new Error("Use the loopback origin or an HTTPS sandbox origin.");
+}
+const origin = base.origin;
+const bindHost = settings.BILLING_BIND_HOST ?? "127.0.0.1";
+if (bindHost !== "127.0.0.1" && (bindHost !== "0.0.0.0" || !sandbox || base.protocol !== "https:")) {
+  throw new Error("An HTTPS sandbox origin is required to listen beyond loopback.");
+}
+const cms = settings.BILLING_DIRECTUS_URL ? directusCatalog({
+  baseUrl: settings.BILLING_DIRECTUS_URL, token: settings.BILLING_DIRECTUS_TOKEN, sandbox,
+}) : null;
+if (sandbox && ((!cms && !settings.BILLING_CATALOG) || !settings.BILLING_DB)) {
+  throw new Error("Sandbox mode requires a catalog source and a separate database path.");
+}
+const localCatalog = cms ? null : readCatalog(settings.BILLING_CATALOG, { sandbox });
+const home = localCatalog?.size ? `/signup/${localCatalog.keys().next().value}` : "/";
+const store = openStore(settings.BILLING_DB ?? "billing-demo.sqlite", mode);
+const portalConfiguration = settings.STRIPE_PORTAL_CONFIGURATION_ID;
+if (portalConfiguration && !/^bpc_[A-Za-z0-9]+$/.test(portalConfiguration)) {
+  throw new Error("Use a Stripe Customer Portal configuration ID.");
+}
+const checkoutProvider = settings.BILLING_CHECKOUT_PROVIDER ?? "stripe";
+const adapters = [];
+if (sandbox && (checkoutProvider === "stripe" || settings.STRIPE_SECRET_KEY || settings.STRIPE_WEBHOOK_SECRET)) {
+  adapters.push(stripeSandbox({
+    key: settings.STRIPE_SECRET_KEY, secret: settings.STRIPE_WEBHOOK_SECRET, origin, store,
+    getPortalConfiguration: cms ? () => cms.portalConfiguration(origin) : () => portalConfiguration,
+  }));
+}
+const providers = sandbox ? billingProviders(adapters, checkoutProvider, store) : null;
+const identity = await createIdentity({ sandbox, origin, settings });
+const accountUrl = settings.BILLING_ACCOUNT_URL ? new URL(settings.BILLING_ACCOUNT_URL) : null;
+if (accountUrl && (accountUrl.protocol !== "https:" || accountUrl.username || accountUrl.password ||
+    !accountUrl.hostname.endsWith(".suncoast.systems") || !/\/realms\/external\/account\/?$/.test(accountUrl.pathname))) {
+  throw new Error("BILLING_ACCOUNT_URL must be the Suncoast external Keycloak Account Console.");
+}
+const formDestinations = sandbox
+  ? `'self' ${new URL(settings.OIDC_ISSUER).origin} https://accounts.google.com ${providers.origins.join(" ")}`
+  : "'self'";
+const files = new Map([
+  ["/assets/billing.css", [new URL("../assets/billing.css", import.meta.url), "text/css; charset=utf-8"]],
+  ["/assets/research.jpg", [new URL("../../research-evidence-verified.jpg", import.meta.url), "image/jpeg"]],
+]);
+
+function redirect(response, destination) {
+  response.writeHead(303, { Location: String(destination) }).end();
+}
+
+function redirectForProvider(response, provider, destination) {
+  const target = new URL(destination, origin);
+  if (target.username || target.password || (target.origin !== origin && !provider.origins.includes(target.origin))) {
+    throw new Error("Unexpected payment redirect.");
+  }
+  redirect(response, target);
+}
+
+function html(response, page, status = 200) {
+  response.writeHead(status, { "Content-Type": "text/html; charset=utf-8" }).end(page);
+}
+
+async function body(request) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > 256 * 1024) throw new Error("Request body exceeds the limit.");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+function nextDemoPeriod(interval) {
+  const date = new Date();
+  const day = date.getUTCDate();
+  date.setUTCDate(1);
+  date.setUTCMonth(date.getUTCMonth() + (interval === "year" ? 12 : 1));
+  const lastDay = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() + 1, 0)).getUTCDate();
+  date.setUTCDate(Math.min(day, lastDay));
+  return Math.floor(date.getTime() / 1000);
+}
+
+createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, response) => {
+  response.setHeader("Cache-Control", "no-store");
+  response.setHeader("X-Content-Type-Options", "nosniff");
+  response.setHeader("Referrer-Policy", "same-origin");
+  response.setHeader("Content-Security-Policy",
+    `default-src 'none'; style-src 'self'; img-src 'self' https:; form-action ${formDestinations}; base-uri 'none'; frame-ancestors 'none'`);
+
+  const method = request.method;
+  const person = identity.current(request);
+  const context = { sandbox, person, home, accountUrl, providers };
+  const owned = id => {
+    if (!person?.account) return null;
+    const order = store.get(id);
+    return order?.account === person.account ? order : null;
+  };
+  const problem = (heading, explanation, status) => html(response,
+    layout(heading, `<section class="panel"><h1>${heading}</h1><p>${explanation}</p>
+    <a href="${home}">Return to plans</a></section>`, context), status);
+
+  try {
+    if (request.headers.host !== base.host) return response.writeHead(421).end();
+    const url = new URL(request.url, origin);
+    if (url.origin !== origin) return response.writeHead(400).end();
+    const path = url.pathname;
+    if ((method === "GET" || method === "HEAD") && path === "/healthz") {
+      return response.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" }).end("ok\n");
+    }
+    const webhook = method === "POST" && /^\/webhooks\/([a-z][a-z0-9-]{0,62})$/.exec(path);
+    if (webhook) {
+      const provider = providers?.webhook(webhook[1]);
+      if (!provider) return response.writeHead(404).end();
+      let event;
+      try { event = await provider.verifyWebhook(await body(request), request.headers); }
+      catch { return response.writeHead(400).end(); }
+      await provider.handleEvent(event);
+      return response.writeHead(204).end();
+    }
+    if (method === "POST" && request.headers.origin !== origin) return response.writeHead(403).end();
+    if (method === "GET" && files.has(path)) {
+      const [file, type] = files.get(path);
+      if (!existsSync(file)) return response.writeHead(404).end();
+      response.writeHead(200, { "Content-Type": type });
+      return createReadStream(file).on("error", () => response.destroy()).pipe(response);
+    }
+    if (method === "GET" && cms && path.startsWith("/assets/billing/")) {
+      const asset = await cms.asset(path.split("/").at(-1));
+      if (!asset) return response.writeHead(404).end();
+      return response.writeHead(200, { "Content-Type": asset.type }).end(asset.content);
+    }
+    if (method === "GET" && path === "/") {
+      if (home !== "/") return redirect(response, home);
+      return html(response, layout("Application billing", `<section class="panel"><h1>Application billing</h1>
+        <p>Open the signup link on the product page to choose a plan.</p><a href="/profile">Review subscriptions</a>
+        </section>`, context));
+    }
+    if (method === "GET" && path === "/auth/callback" && sandbox) {
+      try { return redirect(response, await identity.callback(request, response, url)); }
+      catch { return problem("Sign-in could not be completed", "Return to your plan and try again with your verified Google account.", 401); }
+    }
+    if (method === "POST" && path === "/auth/logout") {
+      identity.logout(request, response);
+      return redirect(response, home);
+    }
+    if (method === "GET" && path === "/profile") {
+      const cancel = url.searchParams.get("view") === "cancel";
+      if (!person?.account) {
+        if (!sandbox) return redirect(response, home);
+        const after = cancel ? "/profile?view=cancel" : "/profile";
+        return redirect(response, await identity.begin(request, response, after));
+      }
+      return html(response, profilePage(store, context, { returned: url.searchParams.get("return"), cancel }));
+    }
+
+    const parts = path.split("/");
+    if ((parts[1] === "apps" || parts[1] === "signup") && /^[a-z][a-z0-9-]{0,62}$/.test(parts[2] ?? "")) {
+      const catalog = cms ? await cms.catalog(parts[2]) : localCatalog;
+      const app = catalog.get(parts[2]);
+      if (app && method === "GET" && parts.length === 3) {
+        const order = person?.account ? store.open(person.account, app.key) : null;
+        return html(response, catalogPage(app, context, catalog, order));
+      }
+      const plan = app?.plans.get(parts[4]);
+      if (app && method === "POST" && parts[1] === "apps" && parts[3] === "checkout" && parts.length === 5) {
+        if (!person?.account && sandbox) {
+          return redirect(response, await identity.begin(request, response, `/signup/${app.key}`));
+        }
+        const buyer = person?.account ? person : identity.demo(request, response);
+        let order = store.open(buyer.account, app.key);
+        if (!order) {
+          if (!plan) return problem("Plan unavailable", "Choose an available subscription plan.", 404);
+          if (providers && !providers.available(plan)) {
+            return problem("Plan unavailable", "This plan is unavailable for checkout right now.", 409);
+          }
+          order = store.reserve(buyer, app, plan, providers?.checkout.id);
+        }
+        if (order.state !== "pending" || order.plan !== parts[4]) return redirect(response, "/profile");
+        if (!providers) return redirect(response, `/demo/checkout/${order.id}`);
+        const provider = providers.forOrder(order);
+        return redirectForProvider(response, provider, await provider.checkout(order));
+      }
+    }
+
+    if (parts.length === 5 && parts[1] === "profile" && parts[2] === "subscriptions" && parts[4] === "cancel") {
+      if (method === "GET" && !person?.account && sandbox) return redirect(response, "/profile?view=cancel");
+      const order = owned(parts[3]);
+      if (order?.state === "active") {
+        const terms = store.terms(order.id);
+        if (terms?.cancel_at) return redirect(response, "/profile");
+        if (method === "GET") return html(response, cancellationPage(order, terms, context));
+        if (method === "POST") {
+          if (providers) {
+            const provider = providers.forOrder(order);
+            const destination = await provider.cancel(order);
+            return redirectForProvider(response, provider, destination ?? "/profile?return=portal");
+          }
+          store.applySubscription(order.id, order.subscription, true, false,
+            { periodEnd: terms.period_end, cancelAt: terms.period_end });
+          return redirect(response, "/profile");
+        }
+      }
+    }
+    if (providers && method === "POST" && parts.length === 4 && parts[1] === "profile" && parts[2] === "portal") {
+      const order = owned(parts[3]);
+      if (order?.state === "active" && order.customer) {
+        const provider = providers.forOrder(order);
+        if (provider.portal) return redirectForProvider(response, provider, await provider.portal(order));
+      }
+    }
+    if (!sandbox && parts[1] === "demo") {
+      const order = owned(parts[3]);
+      if (order?.state === "pending" && parts[2] === "checkout") {
+        if (method === "GET" && parts.length === 4) return html(response, demoCheckout(order, context));
+        if (method === "POST" && parts.length === 5) {
+          if (parts[4] === "pay") {
+            const periodEnd = nextDemoPeriod(JSON.parse(order.snapshot).interval);
+            store.applySubscription(order.id, `demo:${order.id}`, true, true, { periodEnd });
+            return redirect(response, "/profile");
+          }
+          if (parts[4] === "discard") {
+            store.expire(order.id);
+            return redirect(response, `/signup/${order.app}`);
+          }
+        }
+      }
+      if (order?.state === "active" && parts[2] === "subscription" &&
+          method === "POST" && parts.length === 5 && parts[4] === "finish" && store.terms(order.id)?.cancel_at) {
+        store.applySubscription(order.id, order.subscription, false, false);
+        return redirect(response, "/profile");
+      }
+    }
+    return problem("Page unavailable", "Open billing from the application plan page.", 404);
+  } catch (error) {
+    console.error("Billing request failed", error.name);
+    if (!response.headersSent) return problem("Billing is temporarily unavailable", "Try again in a moment.", 503);
+    response.end();
+  }
+}).listen(port, bindHost, () => console.log(`Suncoast billing ${mode} listening on ${bindHost}:${port}`));

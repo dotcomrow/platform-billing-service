@@ -46,7 +46,7 @@ After verifying the new adapter in its sandbox, change `BILLING_CHECKOUT_PROVIDE
 
 ### Kubernetes rollout
 
-The Kustomize base at `manifests/preview` is intentionally unregistered in Argo CD until the preview image and credentials are ready. When registering it, use the reviewed `prod` revision and override the container image by digest in the Argo application. The base's placeholder tag must never be published.
+Argo CD registers the Kustomize base at `manifests/preview`. The billing sandbox pulls `latest` each time its container starts. Publish from the reviewed `prod` revision. The publish job also records the immutable `preview-sha-*` tag for traceability.
 
 Create each entry in the platform's Google Secret Manager project with the exact ID below. Set its payload to the raw value. The existing sync copies it to Vault at `secret/data/<ID>` and stores the payload under `value`. External Secrets reads those Vault entries through `vault-store`.
 
@@ -55,10 +55,11 @@ Create each entry in the platform's Google Secret Manager project with the exact
 | `platform-billing-preview-stripe-secret-key` | Signal Sandbox API secret key |
 | `platform-billing-preview-stripe-webhook-secret` | Signing secret for the sandbox billing webhook endpoint |
 | `keycloak-client-secret-platform-billing-preview` | External Keycloak client secret |
-| `platform-billing-preview-directus-token` | Scoped read-only Directus billing token |
 | `platform-billing-preview-test-emails` | Comma-separated Google test addresses |
 | `platform-billing-preview-ghcr-username` | Approved GitHub image-pull identity |
 | `platform-billing-preview-ghcr-token` | Token with pull access to the private billing image |
+
+Directus generates its billing reader token and writes it directly to the Vault entry `platform-billing-preview-directus-token` under `value`.
 
 The external Keycloak client is `platform-billing-preview` and its exact redirect is `https://billing-preview.suncoast.systems/auth/callback`. Seed `keycloak-client-secret-platform-billing-preview` in Google Secret Manager before syncing Keycloak. The install configurator and billing workload both consume its synced Vault value. Verify the injected Linkerd proxy and its Directus connection before testing managed plan reads.
 

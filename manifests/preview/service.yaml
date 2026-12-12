@@ -47,8 +47,8 @@ spec:
         - name: platform-billing-preview-registry
       containers:
         - name: billing
-          # Argo supplies the digest of the reviewed preview release when activating this application.
-          image: ghcr.io/dotcomrow/platform-billing-service:preview-unconfigured
+          image: ghcr.io/dotcomrow/platform-billing-service:latest
+          imagePullPolicy: Always
           ports:
             - containerPort: 4311
               name: http

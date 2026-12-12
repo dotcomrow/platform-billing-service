@@ -16,7 +16,7 @@ The app catalog configures each application's name, description, image, URL, bas
 
 The billing service separates sandbox mode from processor selection. Set `BILLING_MODE=sandbox` and `BILLING_CHECKOUT_PROVIDER=stripe` to use Stripe-hosted Checkout and the Stripe billing portal. Existing `BILLING_MODE=stripe-sandbox` configurations still work. Configure these values on the server from approved secret storage:
 
-- `BILLING_DIRECTUS_URL` and `BILLING_DIRECTUS_TOKEN`: the trusted Directus origin and a service credential restricted to published billing pages, preview billing settings, and images referenced by published billing pages. On Kubernetes, `BILLING_DIRECTUS_TOKEN_FILE` points to the synced secret volume and takes precedence over the environment token. Billing reads that file on each Directus request to pick up rotation. The Internal app authors the billing collections. The customer signup link is `/signup/<slug>`. Draft and archived pages are excluded server-side.
+- `BILLING_DIRECTUS_URL` and `BILLING_DIRECTUS_TOKEN`: the trusted Directus origin and a service credential restricted to published billing pages, preview billing settings, and images referenced by published billing pages. On Kubernetes, `BILLING_DIRECTUS_TOKEN_FILE` points to the synced secret volume and takes precedence over the environment token. Billing reads that file on each Directus request to pick up rotation. Internal preview authors preview offers and its Stripe sandbox settings. Internal production authors separate production offers and live Stripe settings. The sandbox can only read published preview offers and images. The customer signup link is `/signup/<slug>`. Draft and archived pages are excluded server-side.
 - `BILLING_CATALOG`: alternative standalone sandbox catalog file. Put each plan's sandbox offer ID in its `providerOffers` object, keyed by the processor ID. For Stripe that is a `price_…` ID under `stripe`. Existing Directus plans and file catalogs can keep using `stripePrice`. The server checks currency, amount and interval against Stripe before creating a checkout. If using a file catalog, configure the portal with `STRIPE_PORTAL_CONFIGURATION_ID`; Directus mode takes the ID from the Internal app instead.
 - Kubernetes can use `http://directus-service.directus.svc.cluster.local:8055` for `BILLING_DIRECTUS_URL` when both pods are meshed with Linkerd. Verify mutual TLS before configuring the scoped token. This exception applies only to the sandbox and this exact service origin.
 - `BILLING_PREVIEW_TEST_EMAILS`: comma-separated verified Google test addresses. Hosted sandbox startup requires this setting, and only these addresses can complete sign-in. Keep this list in the sandbox runtime secret.
@@ -68,8 +68,9 @@ The sandbox currently records app grants and onboarding email locally. Keeping t
 ### Configure plan fulfillment
 
 In Internal, open **Billing pages**, select an offer, and edit the plan’s
-**Fulfillment rules**. Preview the resolved results before saving. The rules
-are stored with the plan in Directus and snapshotted on each new checkout. Older
+**Fulfillment rules**. Preview the resolved results before saving. Multiple rules can run for each event. Notification and application handler rules
+accept an optional JSON input object. The rules and inputs are stored with the
+plan in Directus and snapshotted on each new checkout. Older
 orders and plans that use default fulfillment keep their existing behavior.
 
 - **Access starts** runs after checkout confirms a paid subscription or a
@@ -88,8 +89,8 @@ The sandbox does not run handler code, send notifications, or change real
 Google Workspace membership.
 
 An application handler key identifies reviewed code in an eventual consumer.
-Consumers should resolve keys against an app-scoped registry and use the
-billing account and environment from the order, with the command's composite
-key as the idempotency key. A data cleanup handler also needs to verify
+Consumers should resolve keys against an app-scoped registry, validate the
+configured inputs against the handler schema, and use the billing account and
+environment from the order. The command composite key is the idempotency key. A data cleanup handler also needs to verify
 current entitlement and record ownership before acting. Configuration does
 not provide executable code, a destination URL, or database credentials.

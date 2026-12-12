@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { parseCatalog } from "../src/catalog.mjs";
 import { stripeSandbox } from "../src/checkout.mjs";
@@ -26,7 +30,10 @@ const offer = {
 };
 const grant = { event: "access_started", action: "grant_plan_groups" };
 const welcome = { event: "access_started", action: "queue_notification", target: "example.welcome" };
-const cleanup = { event: "subscription_canceled", action: "run_app_handler", target: "example.cleanup" };
+const cleanup = {
+  event: "subscription_canceled", action: "run_app_handler", target: "example.cleanup",
+  inputs: { retentionDays: 30, scope: "owned" },
+};
 const owner = { account: "account-fixture", email: "owner@example.test" };
 
 function configuredPlan(rules, groups = product.groups, planGroups = offer.groups) {
@@ -38,7 +45,10 @@ test("catalog validates rule actions, events and targets and supports group-free
   assert.throws(() => configuredPlan([grant], [], []), /Invalid fulfillment action/);
   assert.throws(() => configuredPlan([{ ...grant, event: "subscription_canceled" }]), /Invalid fulfillment action/);
   assert.throws(() => configuredPlan([{ ...welcome, target: "https://example.com" }]), /Invalid fulfillment action/);
-  assert.throws(() => configuredPlan([welcome, welcome]), /Duplicate fulfillment rule/);
+  assert.throws(() => configuredPlan([welcome, { ...welcome, inputs: { locale: "es" } }]), /Duplicate fulfillment rule/);
+  assert.throws(() => configuredPlan([{ ...grant, inputs: {} }]), /Fulfillment inputs/);
+  assert.throws(() => configuredPlan([{ ...cleanup, inputs: [] }]), /Fulfillment inputs/);
+  assert.throws(() => configuredPlan([{ ...cleanup, inputs: { large: "a".repeat(4096) } }]), /Fulfillment inputs/);
   assert.throws(() => configuredPlan([{ ...cleanup, event: "checkout_returned" }]), /Invalid fulfillment event/);
   assert.deepEqual(configuredPlan([welcome], [], []).groups, []);
   assert.throws(() => configuredPlan(undefined, [], []), /Invalid plan/);
@@ -49,6 +59,7 @@ test("verified checkout records the saved plan once and releases only its simula
   const plan = configuredPlan([grant, welcome, cleanup]);
   const order = store.reserve(owner, product, plan);
   plan.fulfillmentRules[2].target = "example.different-handler";
+  plan.fulfillmentRules[2].inputs.retentionDays = 10;
   store.applySubscription(order.id, "sub_fixture", true, false);
   assert.deepEqual(store.commands(order.id), []);
 
@@ -102,4 +113,21 @@ test("a confirmed Stripe cancellation can queue a handler after a pause", async 
   await send("customer.subscription.deleted");
   assert.deepEqual({ ...store.commands(order.id)[2] }, cleanup);
   assert.equal(store.commands(order.id).length, 3);
+});
+
+test("existing sandbox commands survive the inputs column migration", t => {
+  const directory = mkdtempSync(join(tmpdir(), "billing-command-layout-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const path = join(directory, "billing.sqlite");
+  const store = openStore(path, "sandbox");
+  const order = store.reserve(owner, product, configuredPlan([welcome]));
+  store.applySubscription(order.id, "sub_fixture", true, true);
+
+  const database = new DatabaseSync(path);
+  database.exec("ALTER TABLE fulfillment_commands DROP COLUMN inputs");
+  database.close();
+
+  const upgraded = openStore(path, "sandbox");
+  assert.deepEqual(upgraded.commands(order.id), [welcome]);
+  assert.deepEqual(openStore(path, "sandbox").commands(order.id), [welcome]);
 });

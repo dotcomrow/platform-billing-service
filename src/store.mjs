@@ -28,7 +28,7 @@ export function openStore(file, mode = "demo") {
     );
     CREATE TABLE IF NOT EXISTS fulfillment_commands (
       order_id TEXT NOT NULL REFERENCES orders(id), event TEXT NOT NULL,
-      action TEXT NOT NULL, target TEXT NOT NULL,
+      action TEXT NOT NULL, target TEXT NOT NULL, inputs TEXT,
       PRIMARY KEY (order_id, event, action, target)
     );
     CREATE TABLE IF NOT EXISTS subscription_terms (
@@ -53,6 +53,9 @@ export function openStore(file, mode = "demo") {
     if (!sql("PRAGMA table_info(subscription_terms)", "all").some(column => column.name === "trial_end")) {
       db.exec("ALTER TABLE subscription_terms ADD COLUMN trial_end INTEGER");
     }
+    if (!sql("PRAGMA table_info(fulfillment_commands)", "all").some(column => column.name === "inputs")) {
+      db.exec("ALTER TABLE fulfillment_commands ADD COLUMN inputs TEXT");
+    }
     db.exec(`
       CREATE UNIQUE INDEX IF NOT EXISTS provider_checkout_id ON orders(provider, provider_checkout);
       CREATE UNIQUE INDEX IF NOT EXISTS provider_subscription_id ON orders(provider, provider_subscription);
@@ -71,9 +74,9 @@ export function openStore(file, mode = "demo") {
     "get", account, app,
   );
   function recordCommands(order, snapshot, event) {
-    for (const { action, target } of resolveFulfillmentCommands(snapshot, event)) {
-      sql("INSERT OR IGNORE INTO fulfillment_commands VALUES (?, ?, ?, ?)",
-        "run", order.id, event, action, target);
+    for (const { action, target, inputs } of resolveFulfillmentCommands(snapshot, event)) {
+      sql("INSERT OR IGNORE INTO fulfillment_commands (order_id, event, action, target, inputs) VALUES (?, ?, ?, ?, ?)",
+        "run", order.id, event, action, target, inputs === undefined ? null : JSON.stringify(inputs));
       if (action === "grant_group") {
         sql("INSERT OR IGNORE INTO memberships VALUES (?, ?)", "run", order.id, target);
       }
@@ -90,9 +93,9 @@ export function openStore(file, mode = "demo") {
     groups: id => sql("SELECT group_key FROM memberships WHERE order_id = ? ORDER BY group_key", "all", id),
     messages: id => sql("SELECT kind, content FROM messages WHERE order_id = ? ORDER BY kind", "all", id),
     commands: id => sql(
-      "SELECT event, action, target FROM fulfillment_commands WHERE order_id = ? ORDER BY rowid",
+      "SELECT event, action, target, inputs FROM fulfillment_commands WHERE order_id = ? ORDER BY rowid",
       "all", id,
-    ),
+    ).map(({ inputs, ...command }) => inputs === null ? command : { ...command, inputs: JSON.parse(inputs) }),
     terms: id => sql("SELECT period_end, cancel_at, trial_end FROM subscription_terms WHERE order_id = ?", "get", id),
     reserve(identity, app, plan, provider = defaultProvider) {
       const id = randomUUID();

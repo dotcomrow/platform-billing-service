@@ -9,16 +9,23 @@ export function validateFulfillmentRules(rules, groups) {
   const seen = new Set();
   return rules.map(rule => {
     if (!rule || !events.has(rule.event)) throw new Error("Invalid fulfillment event.");
-    const { event, action, target } = rule;
+    const { event, action, target, inputs } = rule;
     const groupAction = action === "grant_plan_groups";
     if (groupAction ? (event !== "access_started" || target !== undefined || !groups.length)
       : (!targetedActions.has(action) || typeof target !== "string" || !keyFormat.test(target))) {
       throw new Error("Invalid fulfillment action or target.");
     }
+    const serializedInputs = inputs === undefined ? undefined : JSON.stringify(inputs);
+    if (inputs !== undefined && (groupAction || !inputs || typeof inputs !== "object" ||
+        Array.isArray(inputs) || !serializedInputs || Buffer.byteLength(serializedInputs) > 4096)) {
+      throw new Error("Fulfillment inputs must be a JSON object of at most 4 KB.");
+    }
     const identity = JSON.stringify([event, action, target]);
     if (seen.has(identity)) throw new Error("Duplicate fulfillment rule.");
     seen.add(identity);
-    return groupAction ? { event, action } : { event, action, target };
+    return groupAction ? { event, action } : {
+      event, action, target, ...(serializedInputs === undefined ? {} : { inputs: JSON.parse(serializedInputs) }),
+    };
   });
 }
 
@@ -27,6 +34,6 @@ export function resolveFulfillmentCommands(plan, event) {
     if (rule.action === "grant_plan_groups") {
       return plan.groups.map(target => ({ action: "grant_group", target }));
     }
-    return [{ action: rule.action, target: rule.target }];
+    return [{ action: rule.action, target: rule.target, inputs: rule.inputs }];
   });
 }

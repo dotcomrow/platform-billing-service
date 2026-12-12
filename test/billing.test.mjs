@@ -121,22 +121,25 @@ test("older Stripe sandbox data keeps its provider and identifiers after migrati
   assert.throws(() => openStore(file, "demo"), /different billing mode/);
 });
 
-test("Directus supplies only published signup data and only images attached to published pages", async () => {
+test("Directus only serves published signup data and images for the selected release channel", async () => {
   const id = "00000000-0000-0000-0000-000000000110";
+  const productionImage = "00000000-0000-0000-0000-000000000111";
   const records = [
-    { slug: "research", status: "published", name: app.name, description: app.description, image_id: id,
+    { slug: "research", status: "published", release_channel: "preview", name: app.name, description: app.description, image_id: id,
       image_alt: app.imageAlt, app_url: app.appUrl, required_groups: app.groups,
       plans: [{ ...plan, providerOffers: { square: "plan_research" } }] },
-    { slug: "draft-research", status: "draft", image_id: id },
+    { slug: "draft-research", status: "draft", release_channel: "preview", image_id: id },
+    { slug: "research", status: "published", release_channel: "prod", image_id: productionImage },
   ];
   const paths = [];
   const cms = directusCatalog({ baseUrl: "https://cms.example.test", token: "fixture", sandbox: true }, async url => {
     paths.push(url.pathname);
     if (url.pathname === "/items/cms_billing_settings/preview") {
-      return Response.json({ data: { billing_origin: "https://billing-preview.suncoast.systems", stripe_portal_configuration_id: "bpc_fixture" } });
+      return Response.json({ data: { id: "preview", billing_origin: "https://billing-preview.suncoast.systems", stripe_portal_configuration_id: "bpc_fixture" } });
     }
     if (url.pathname.startsWith("/assets/")) return new Response(new Uint8Array([1, 2, 3]), { headers: { "Content-Type": "image/png" } });
     assert.equal(url.searchParams.get("filter[status][_eq]"), "published");
+    assert.equal(url.searchParams.get("filter[release_channel][_eq]"), "preview");
     return Response.json({ data: records });
   });
   const published = await cms.catalog();
@@ -146,10 +149,23 @@ test("Directus supplies only published signup data and only images attached to p
   assert.equal(offerFor(publishedPlan, "square"), "plan_research");
   assert.equal((await cms.catalog("draft-research")).size, 0);
   assert.equal((await cms.asset(id)).type, "image/png");
-  assert.equal(await cms.asset("00000000-0000-0000-0000-000000000111"), null);
+  assert.equal(await cms.asset(productionImage), null);
   assert.equal(paths.filter(path => path.startsWith("/assets/")).length, 1);
   assert.equal(await cms.portalConfiguration("https://billing-preview.suncoast.systems"), "bpc_fixture");
   await assert.rejects(cms.portalConfiguration("https://other.suncoast.systems"));
+});
+
+test("production settings have an independent record and sandbox cannot use it", async () => {
+  const options = { baseUrl: "https://cms.example.test", token: "fixture" };
+  assert.throws(() => directusCatalog({ ...options, sandbox: true, channel: "prod" }), /release channel/);
+  assert.throws(() => directusCatalog({ ...options, sandbox: false }), /release channel/);
+  const production = directusCatalog({ ...options, sandbox: false, channel: "prod" }, async url => {
+    assert.equal(url.pathname, "/items/cms_billing_settings/prod");
+    return Response.json({
+      data: { id: "prod", billing_origin: "https://billing.suncoast.systems", stripe_portal_configuration_id: "bpc_liveConfiguration" },
+    });
+  });
+  assert.equal(await production.portalConfiguration("https://billing.suncoast.systems"), "bpc_liveConfiguration");
 });
 
 test("sandbox Directus reader accepts only the expected service for meshed HTTP", async () => {

@@ -54,12 +54,12 @@ Create each entry in the platform's Google Secret Manager project with the exact
 | --- | --- |
 | `platform-billing-preview-stripe-secret-key` | Signal Sandbox API secret key |
 | `platform-billing-preview-stripe-webhook-secret` | Signing secret for the sandbox billing webhook endpoint |
-| `platform-billing-preview-oidc-client-secret` | External Keycloak client secret |
+| `keycloak-client-secret-platform-billing-preview` | External Keycloak client secret |
 | `platform-billing-preview-directus-token` | Scoped read-only Directus billing token |
 | `platform-billing-preview-test-emails` | Comma-separated Google test addresses |
 | `platform-billing-preview-ghcr-username` | Approved GitHub image-pull identity |
 | `platform-billing-preview-ghcr-token` | Token with pull access to the private billing image |
 
-The external Keycloak client is `platform-billing-preview` and its exact redirect is `https://billing-preview.suncoast.systems/auth/callback`. Verify the injected Linkerd proxy and its Directus connection before testing managed plan reads.
+The external Keycloak client is `platform-billing-preview` and its exact redirect is `https://billing-preview.suncoast.systems/auth/callback`. Seed `keycloak-client-secret-platform-billing-preview` in Google Secret Manager before syncing Keycloak. The install configurator and billing workload both consume its synced Vault value. Verify the injected Linkerd proxy and its Directus connection before testing managed plan reads.
 
 The sandbox currently records app grants and onboarding email locally. Keeping the Directus offer in draft leaves signup unavailable while the webhook endpoint and health probe are verified. Wire and test actual access provisioning and email delivery before exposing the offer.

@@ -1,0 +1,16 @@
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: platform-billing-preview
+spec:
+  ingressClassName: apisix
+  http:
+    - name: billing-preview
+      match:
+        hosts: [billing-preview.suncoast.systems]
+        paths: ["/*"]
+        methods: [GET, HEAD, POST]
+      backends:
+        - serviceName: platform-billing-preview
+          servicePort: 4311
+          resolveGranularity: service

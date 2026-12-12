@@ -154,7 +154,7 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
     }
     if (method === "GET" && path === "/auth/callback" && sandbox) {
       try { return redirect(response, await identity.callback(request, response, url)); }
-      catch { return problem("Sign-in could not be completed", "Return to your plan and try again with your verified Google account.", 401); }
+      catch { return problem("Sign-in could not be completed", "Return to your plan and try again with an approved Google test account.", 401); }
     }
     if (method === "POST" && path === "/auth/logout") {
       identity.logout(request, response);

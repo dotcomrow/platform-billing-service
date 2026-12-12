@@ -4,10 +4,13 @@ const imageIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 const imageTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/avif", "image/gif"]);
 const imagePath = id => `/assets/billing/${id}`;
 
+const meshOrigin = "http://directus-service.directus.svc.cluster.local:8055";
+
 export function directusCatalog({ baseUrl, token, sandbox }, request = fetch) {
   const base = new URL(baseUrl);
-  if (base.protocol !== "https:" || base.username || base.password || base.pathname !== "/" ||
-      base.hash || base.search || !token) throw new Error("Configure the HTTPS Directus origin and scoped billing reader token.");
+  const trustedTransport = base.protocol === "https:" || (sandbox === true && base.origin === meshOrigin);
+  if (!trustedTransport || base.username || base.password || base.pathname !== "/" ||
+      base.hash || base.search || !token) throw new Error("Configure a trusted Directus origin and scoped billing reader token.");
 
   async function read(path, params) {
     const url = new URL(path, base);

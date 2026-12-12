@@ -48,6 +48,18 @@ After verifying the new adapter in its sandbox, change `BILLING_CHECKOUT_PROVIDE
 
 The Kustomize base at `manifests/preview` is intentionally unregistered in Argo CD until the preview image and credentials are ready. When registering it, use the reviewed `prod` revision and override the container image by digest in the Argo application. The base's placeholder tag must never be published.
 
-Use the existing `vault-store` for the sandbox runtime secret and a package-scoped pull credential for the private image. The expected Vault field names are defined in the ExternalSecrets. The external Keycloak client is `platform-billing-preview` and its exact redirect is `https://billing-preview.suncoast.systems/auth/callback`. Verify the injected Linkerd proxy and its Directus connection before testing managed plan reads.
+Create each entry in the platform's Google Secret Manager project with the exact ID below. Set its payload to the raw value. The existing sync copies it to Vault at `secret/data/<ID>` and stores the payload under `value`. External Secrets reads those Vault entries through `vault-store`.
+
+| Google Secret Manager ID | Payload |
+| --- | --- |
+| `platform-billing-preview-stripe-secret-key` | Signal Sandbox API secret key |
+| `platform-billing-preview-stripe-webhook-secret` | Signing secret for the sandbox billing webhook endpoint |
+| `platform-billing-preview-oidc-client-secret` | External Keycloak client secret |
+| `platform-billing-preview-directus-token` | Scoped read-only Directus billing token |
+| `platform-billing-preview-test-emails` | Comma-separated Google test addresses |
+| `platform-billing-preview-ghcr-username` | Approved GitHub image-pull identity |
+| `platform-billing-preview-ghcr-token` | Token with pull access to the private billing image |
+
+The external Keycloak client is `platform-billing-preview` and its exact redirect is `https://billing-preview.suncoast.systems/auth/callback`. Verify the injected Linkerd proxy and its Directus connection before testing managed plan reads.
 
 The sandbox currently records app grants and onboarding email locally. Keeping the Directus offer in draft leaves signup unavailable while the webhook endpoint and health probe are verified. Wire and test actual access provisioning and email delivery before exposing the offer.

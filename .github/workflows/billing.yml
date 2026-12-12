@@ -23,13 +23,16 @@ jobs:
   publish-preview:
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/prod'
     needs: verify
+    concurrency:
+      group: publish-billing-preview
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
       packages: write
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
-      - name: Publish an immutable preview image
+      - name: Publish the billing preview image
         env:
           GHCR_TOKEN: ${{ github.token }}
         run: |
@@ -37,3 +40,12 @@ jobs:
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           docker build --tag "$image" --label "org.opencontainers.image.revision=$GITHUB_SHA" .
           docker push "$image"
+
+          prod_revision="$(git ls-remote origin refs/heads/prod | cut -f1)"
+          if [[ "$prod_revision" != "$GITHUB_SHA" ]]; then
+            echo "::notice::The release was published by commit. prod advanced before updating latest."
+            exit 0
+          fi
+          latest="ghcr.io/${GITHUB_REPOSITORY,,}:latest"
+          docker tag "$image" "$latest"
+          docker push "$latest"

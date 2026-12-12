@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -168,6 +168,29 @@ test("sandbox Directus reader accepts only the expected service for meshed HTTP"
     /trusted Directus origin/);
   assert.throws(() => directusCatalog({ baseUrl: baseUrl + "/other", token, sandbox: true }),
     /trusted Directus origin/);
+});
+
+test("Directus requests pick up a rotated projected token without restarting", async t => {
+  const directory = mkdtempSync(join(tmpdir(), "billing-directus-token-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const tokenFile = join(directory, "token");
+  writeFileSync(tokenFile, "first-token");
+  const authorization = [];
+  const cms = directusCatalog({
+    baseUrl: "https://cms.example.test", token: "old-environment-token", tokenFile, sandbox: true,
+  }, async (_url, options) => {
+    authorization.push(options.headers.Authorization);
+    return Response.json({ data: [] });
+  });
+
+  await cms.catalog();
+  const updated = join(directory, "token.updated");
+  writeFileSync(updated, "second-token\n");
+  renameSync(updated, tokenFile);
+  await cms.catalog();
+  rmSync(tokenFile);
+  await assert.rejects(cms.catalog(), { code: "ENOENT" });
+  assert.deepEqual(authorization, ["Bearer first-token", "Bearer second-token"]);
 });
 
 test("hosted sandbox refuses to start without a valid test-account allowlist", async () => {

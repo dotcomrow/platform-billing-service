@@ -25,7 +25,8 @@ if (bindHost !== "127.0.0.1" && (bindHost !== "0.0.0.0" || !sandbox || base.prot
   throw new Error("An HTTPS sandbox origin is required to listen beyond loopback.");
 }
 const cms = settings.BILLING_DIRECTUS_URL ? directusCatalog({
-  baseUrl: settings.BILLING_DIRECTUS_URL, token: settings.BILLING_DIRECTUS_TOKEN, sandbox,
+  baseUrl: settings.BILLING_DIRECTUS_URL, token: settings.BILLING_DIRECTUS_TOKEN,
+  tokenFile: settings.BILLING_DIRECTUS_TOKEN_FILE, sandbox,
 }) : null;
 if (sandbox && ((!cms && !settings.BILLING_CATALOG) || !settings.BILLING_DB)) {
   throw new Error("Sandbox mode requires a catalog source and a separate database path.");

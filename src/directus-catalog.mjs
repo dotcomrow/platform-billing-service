@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import { parseCatalog } from "./catalog.mjs";
 
 const imageIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -6,17 +7,19 @@ const imagePath = id => `/assets/billing/${id}`;
 
 const meshOrigin = "http://directus-service.directus.svc.cluster.local:8055";
 
-export function directusCatalog({ baseUrl, token, sandbox }, request = fetch) {
+export function directusCatalog({ baseUrl, token, tokenFile, sandbox }, request = fetch) {
   const base = new URL(baseUrl);
   const trustedTransport = base.protocol === "https:" || (sandbox === true && base.origin === meshOrigin);
   if (!trustedTransport || base.username || base.password || base.pathname !== "/" ||
-      base.hash || base.search || !token) throw new Error("Configure a trusted Directus origin and scoped billing reader token.");
+      base.hash || base.search || (!tokenFile && !token)) throw new Error("Configure a trusted Directus origin and scoped billing reader token.");
 
   async function read(path, params) {
+    const activeToken = tokenFile ? (await readFile(tokenFile, "utf8")).trim() : token;
+    if (!activeToken) throw new Error("The Directus billing credential is empty.");
     const url = new URL(path, base);
     if (params) url.search = new URLSearchParams(params);
     const response = await request(url, {
-      headers: { Authorization: `Bearer ${token}`, "Cache-Control": "no-store" },
+      headers: { Authorization: `Bearer ${activeToken}`, "Cache-Control": "no-store" },
       redirect: "error", signal: AbortSignal.timeout(6000),
     });
     if (!response.ok) throw new Error("Billing configuration could not be read.");

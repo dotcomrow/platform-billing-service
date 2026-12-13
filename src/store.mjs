@@ -90,6 +90,25 @@ export function openStore(file, mode = "demo") {
 
   return {
     get, open,
+    pendingGoogleGroupGrant: (now, channel, storage, access, previewWorkspaceHandler) => sql(
+      `SELECT c.order_id, c.event, c.action, c.target, o.email, o.principal
+       FROM fulfillment_commands c JOIN orders o ON o.id = c.order_id
+       WHERE o.app = 'research' AND o.plan = 'storage-1gb' AND o.confirmed = 1 AND o.state = 'active'
+         AND json_extract(o.snapshot, '$.googleGroups') = ?
+         AND (? <> 'preview' OR EXISTS (
+           SELECT 1 FROM fulfillment_commands workspace
+           WHERE workspace.order_id = c.order_id AND workspace.event = c.event
+             AND workspace.action = 'run_app_handler' AND workspace.target = ? AND workspace.result = 'ready'
+         ))
+         AND c.event = 'access_started' AND c.action = 'grant_group'
+         AND c.result IS NULL AND c.retry_at <= ?
+         AND (c.target = ? OR (c.target = ? AND EXISTS (
+           SELECT 1 FROM fulfillment_commands prerequisite
+           WHERE prerequisite.order_id = c.order_id AND prerequisite.event = c.event
+             AND prerequisite.action = c.action AND prerequisite.target = ? AND prerequisite.result = 'verified'
+         )))
+       ORDER BY c.rowid LIMIT 1`, "get", channel, channel, previewWorkspaceHandler, now, storage, access, storage,
+    ),
     inUseProviders: () => sql(
       "SELECT DISTINCT provider FROM orders WHERE state IN ('pending', 'active')", "all",
     ).map(row => row.provider),
@@ -104,7 +123,7 @@ export function openStore(file, mode = "demo") {
       ...command, ...(inputs === null ? {} : { inputs: JSON.parse(inputs) }), ...(result ? { result } : {}),
     })),
     pendingWorkspaceCommand: (now, provisionHandler, cleanupHandler) => sql(
-      `SELECT c.order_id, c.event, c.target, c.inputs, o.principal, o.state
+      `SELECT c.order_id, c.event, c.action, c.target, c.inputs, o.principal, o.state
        FROM fulfillment_commands c JOIN orders o ON o.id = c.order_id
        WHERE o.app = 'research' AND o.provider = 'stripe' AND o.confirmed = 1 AND c.action = 'run_app_handler'
          AND c.result IS NULL AND c.retry_at <= ?
@@ -112,15 +131,15 @@ export function openStore(file, mode = "demo") {
        ORDER BY c.rowid LIMIT 1`,
       "get", now, provisionHandler, cleanupHandler,
     ),
-    completeWorkspaceCommand: (command, result) => sql(
+    completeFulfillmentCommand: (command, result) => sql(
       `UPDATE fulfillment_commands SET result = ? WHERE order_id = ? AND event = ?
-       AND action = 'run_app_handler' AND target = ? AND result IS NULL`,
-      "run", result, command.order_id, command.event, command.target,
+       AND action = ? AND target = ? AND result IS NULL`,
+      "run", result, command.order_id, command.event, command.action, command.target,
     ),
-    deferWorkspaceCommand: (command, retryAt) => sql(
+    deferFulfillmentCommand: (command, retryAt) => sql(
       `UPDATE fulfillment_commands SET retry_at = ? WHERE order_id = ? AND event = ?
-       AND action = 'run_app_handler' AND target = ? AND result IS NULL`,
-      "run", retryAt, command.order_id, command.event, command.target,
+       AND action = ? AND target = ? AND result IS NULL`,
+      "run", retryAt, command.order_id, command.event, command.action, command.target,
     ),
     terms: id => sql("SELECT period_end, cancel_at, trial_end FROM subscription_terms WHERE order_id = ?", "get", id),
     reserve(identity, app, plan, provider = defaultProvider) {

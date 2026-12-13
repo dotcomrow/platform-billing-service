@@ -15,16 +15,18 @@ export function matchesSignalGroupRules(plan, channel) {
   return expected.length === 2 && plan.groups.length === expected.length &&
     expected.every(group => plan.groups.includes(group)) &&
     plan.fulfillmentRules?.some(rule => rule.event === "access_started" && rule.action === "grant_plan_groups") &&
-    (channel !== "preview" || plan.fulfillmentRules.some(rule => rule.event === "access_started" &&
-      rule.action === "run_app_handler" && rule.target === previewWorkspaceHandlers.provision &&
-      !Object.keys(rule.inputs ?? {}).length));
+    (channel !== "preview" || [
+      ["access_started", previewWorkspaceHandlers.provision],
+      ["subscription_canceled", previewWorkspaceHandlers.cleanup],
+    ].every(([event, target]) => plan.fulfillmentRules.some(rule => rule.event === event &&
+      rule.action === "run_app_handler" && rule.target === target && !Object.keys(rule.inputs ?? {}).length)));
 }
 
 export function signalMembershipClient(origin, request = fetch) {
   if (origin !== "http://platform-google-groups.platform-google-groups.svc.cluster.local:8080") {
     throw new Error("Configure the private platform Google Groups service.");
   }
-  async function call(action, body, expected) {
+  async function call(action, body, ...expected) {
     const response = await request(new URL(`/v1/signal/preview/${action}`, origin), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -32,17 +34,21 @@ export function signalMembershipClient(origin, request = fetch) {
       redirect: "error",
       signal: AbortSignal.timeout(20_000),
     });
-    if (!response.ok || (await response.json()).result !== expected) {
+    const payload = response.ok ? await response.json() : null;
+    if (!expected.includes(payload?.result)) {
       throw new Error("The platform Google Groups service did not confirm the request.");
     }
+    return payload;
   }
   return {
     checkBuyer: email => call("check", { email }, "ready"),
-    ensureMember: (group, email) => call("memberships", { group, email }, "verified"),
+    ensureMember: async (group, email) => (await call("memberships", { group, email }, "verified")).receipt,
+    removeOwnedMember: async (group, email, receipt) =>
+      (await call("revoke", { group, email, receipt }, "revoked", "preserved")).result,
   };
 }
 
-export function googleGroupGrantWorker({ store, ensureMember, channel, allowedEmails, now = Date.now }) {
+export function googleGroupGrantWorker({ store, ensureMember, removeOwnedMember, channel, allowedEmails, now = Date.now }) {
   const [storage, access] = signalGroups(channel);
   if (!storage || !access || !allowedEmails.size) throw new Error("Configure a scoped Google Groups worker.");
   let busy = false;
@@ -51,15 +57,29 @@ export function googleGroupGrantWorker({ store, ensureMember, channel, allowedEm
     busy = true;
     let command;
     try {
-      command = store.pendingGoogleGroupGrant(now(), channel, storage, access, previewWorkspaceHandlers.provision);
+      command = store.pendingGoogleGroupRevocation(now(), channel, storage, access) ??
+        store.pendingGoogleGroupGrant(now(), channel, storage, access, previewWorkspaceHandlers.provision);
       if (!command) return;
       const email = command.email.trim().toLowerCase();
       if (!allowedEmails.has(email) || !/^google:[A-Za-z0-9_-]{1,128}$/.test(command.principal ?? "")) {
         store.completeFulfillmentCommand(command, "rejected");
         return;
       }
-      await ensureMember(command.target, email);
-      store.completeFulfillmentCommand(command, "verified");
+      if (command.action === "grant_group") {
+        store.markGoogleGroupGrantStarted(command);
+        const receipt = await ensureMember(command.target, email);
+        // After an interrupted write, an existing membership might be the unrecorded result of that write.
+        store.completeGoogleGroupGrant(command, receipt === null && command.attempted ? undefined : receipt);
+        return;
+      }
+      const receipt = command.grant_inputs ? JSON.parse(command.grant_inputs).receipt : undefined;
+      if (receipt === undefined && (command.grant_result === "verified" || command.grant_inputs != null)) {
+        store.completeFulfillmentCommand(command, "review_required");
+        console.warn("A canceled subscription has a Google Group membership with unknown ownership.");
+        return;
+      }
+      const result = receipt ? await removeOwnedMember(command.target, email, receipt) : "preserved";
+      store.completeFulfillmentCommand(command, result);
     } catch {
       if (command) store.deferFulfillmentCommand(command, now() + 30_000);
       console.warn("Google Groups fulfillment will be retried.");

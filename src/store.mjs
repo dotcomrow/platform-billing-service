@@ -95,7 +95,7 @@ export function openStore(file, mode = "demo") {
       "get", account, app,
     ),
     pendingGoogleGroupGrant: (now, channel, storage, access, previewWorkspaceHandler) => sql(
-      `SELECT c.order_id, c.event, c.action, c.target, o.email, o.principal
+      `SELECT c.order_id, c.event, c.action, c.target, o.email, o.principal, c.inputs IS NOT NULL AS attempted
        FROM fulfillment_commands c JOIN orders o ON o.id = c.order_id
        WHERE o.app = 'research' AND o.plan = 'storage-1gb' AND o.confirmed = 1 AND o.state = 'active'
          AND json_extract(o.snapshot, '$.googleGroups') = ?
@@ -106,12 +106,43 @@ export function openStore(file, mode = "demo") {
          ))
          AND c.event = 'access_started' AND c.action = 'grant_group'
          AND c.result IS NULL AND c.retry_at <= ?
+         AND NOT EXISTS (
+           SELECT 1 FROM fulfillment_commands prior JOIN orders ended ON ended.id = prior.order_id
+           WHERE ended.principal = o.principal AND prior.action = 'revoke_group'
+             AND prior.target = c.target AND prior.result IS NULL
+         )
          AND (c.target = ? OR (c.target = ? AND EXISTS (
            SELECT 1 FROM fulfillment_commands prerequisite
            WHERE prerequisite.order_id = c.order_id AND prerequisite.event = c.event
              AND prerequisite.action = c.action AND prerequisite.target = ? AND prerequisite.result = 'verified'
          )))
        ORDER BY c.rowid LIMIT 1`, "get", channel, channel, previewWorkspaceHandler, now, storage, access, storage,
+    ),
+    pendingGoogleGroupRevocation: (now, channel, storage, access) => sql(
+      `SELECT c.order_id, c.event, c.action, c.target, o.email, o.principal,
+              grant_command.inputs AS grant_inputs, grant_command.result AS grant_result
+       FROM fulfillment_commands c
+       JOIN orders o ON o.id = c.order_id
+       LEFT JOIN fulfillment_commands grant_command ON grant_command.order_id = o.id
+         AND grant_command.event = 'access_started' AND grant_command.action = 'grant_group'
+         AND grant_command.target = c.target
+       WHERE o.app = 'research' AND o.plan = 'storage-1gb' AND o.confirmed = 1 AND o.state = 'ended'
+         AND json_extract(o.snapshot, '$.googleGroups') = ?
+         AND c.event = 'subscription_canceled' AND c.action = 'revoke_group'
+         AND c.result IS NULL AND c.retry_at <= ? AND c.target IN (?, ?)
+       ORDER BY CASE WHEN c.target = ? THEN 0 ELSE 1 END, c.rowid LIMIT 1`,
+      "get", channel, now, storage, access, access,
+    ),
+    markGoogleGroupGrantStarted: command => sql(
+      `UPDATE fulfillment_commands SET inputs = '{}' WHERE order_id = ? AND event = 'access_started'
+         AND action = 'grant_group' AND target = ? AND result IS NULL AND inputs IS NULL`,
+      "run", command.order_id, command.target,
+    ),
+    completeGoogleGroupGrant: (command, receipt) => sql(
+      `UPDATE fulfillment_commands SET result = 'verified', inputs = ?
+       WHERE order_id = ? AND event = 'access_started' AND action = 'grant_group'
+         AND target = ? AND result IS NULL`,
+      "run", receipt === undefined ? null : JSON.stringify({ receipt }), command.order_id, command.target,
     ),
     inUseProviders: () => sql(
       "SELECT DISTINCT provider FROM orders WHERE state IN ('pending', 'active')", "all",
@@ -175,6 +206,12 @@ export function openStore(file, mode = "demo") {
         if (snapshot.fulfillmentRules && order.confirmed && !active && terms?.canceled === true &&
             ["active", "ended"].includes(order.state)) {
           recordCommands(order, snapshot, "subscription_canceled");
+          if (order.app === "research" && order.plan === "storage-1gb" && snapshot.googleGroups === "preview") {
+            sql(`INSERT OR IGNORE INTO fulfillment_commands (order_id, event, action, target)
+              SELECT order_id, 'subscription_canceled', 'revoke_group', target
+              FROM fulfillment_commands WHERE order_id = ? AND event = 'access_started' AND action = 'grant_group'`,
+              "run", order.id);
+          }
         }
 
         if (order.state !== "ended" && order.state !== "expired" && confirmed) {

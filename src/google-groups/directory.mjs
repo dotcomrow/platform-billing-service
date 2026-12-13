@@ -5,6 +5,17 @@ const identityApi = "https://cloudidentity.googleapis.com/v1/";
 const serviceAccount = "platform-google-groups@org-service-accounts-401323.iam.gserviceaccount.com";
 const roles = new Set(["MEMBER", "MANAGER", "OWNER"]);
 
+export function validMembershipReceipt(receipt) {
+  return Boolean(receipt && Object.keys(receipt).length === 2 &&
+    typeof receipt.name === "string" && /^groups\/[A-Za-z0-9_-]+\/memberships\/[A-Za-z0-9_-]+$/.test(receipt.name) &&
+    typeof receipt.createTime === "string" && Number.isFinite(Date.parse(receipt.createTime)));
+}
+
+function activeMember(member) {
+  return member?.roles?.some(role => roles.has(role.name) &&
+    (!role.expiryDetail?.expireTime || Date.parse(role.expiryDetail.expireTime) > Date.now()));
+}
+
 export function vaultGoogleAuth(file) {
   let previous;
   let auth;
@@ -30,13 +41,13 @@ export function vaultGoogleAuth(file) {
 }
 
 export function googleDirectory(auth, request = fetch) {
-  async function call(path, params, payload) {
+  async function call(path, params, payload, method = payload ? "POST" : "GET") {
     const url = new URL(`./${path}`, identityApi);
     if (params) url.search = new URLSearchParams(params);
     const { token } = await auth.getAccessToken();
     if (!token) throw new Error("Google Groups credentials are unavailable.");
     return request(url, {
-      method: payload ? "POST" : "GET",
+      method,
       headers: { Authorization: `Bearer ${token}`, ...(payload && { "Content-Type": "application/json" }) },
       body: payload ? JSON.stringify(payload) : undefined,
       redirect: "error",
@@ -66,23 +77,20 @@ export function googleDirectory(auth, request = fetch) {
     return { memberships, nextPageToken: result.nextPageToken ?? "" };
   }
 
-  async function hasMember(path, email) {
+  async function findMember(path, email) {
     const seen = new Set();
     let pageToken = "";
     do {
       const { memberships, nextPageToken } = await list(path, "500", pageToken);
       const member = memberships.find(entry => entry.preferredMemberKey?.id?.toLowerCase() === email);
-      if (member) {
-        return member.roles?.some(role => roles.has(role.name) &&
-          (!role.expiryDetail?.expireTime || Date.parse(role.expiryDetail.expireTime) > Date.now())) ?? false;
-      }
+      if (member) return member;
       pageToken = nextPageToken;
       if (pageToken && (seen.has(pageToken) || seen.size >= 64)) {
         throw new Error("Google group membership listing did not finish.");
       }
       seen.add(pageToken);
     } while (pageToken);
-    return false;
+    return undefined;
   }
 
   return {
@@ -91,13 +99,41 @@ export function googleDirectory(auth, request = fetch) {
     },
     async ensureMember(group, email) {
       const path = await membershipsPath(group);
-      if (await hasMember(path, email)) return;
+      if (activeMember(await findMember(path, email))) return null;
       const inserted = await call(path, undefined, {
         preferredMemberKey: { id: email },
         roles: [{ name: "MEMBER" }],
       });
       if (!inserted.ok && inserted.status !== 409) throw new Error("Google Groups membership creation failed.");
-      if (!(await hasMember(path, email))) throw new Error("Google Groups membership is awaiting confirmation.");
+      const operation = inserted.ok ? await inserted.json() : null;
+      if (operation?.error) throw new Error("Google Groups membership creation failed.");
+      const member = await findMember(path, email);
+      if (!activeMember(member)) throw new Error("Google Groups membership is awaiting confirmation.");
+      if (!inserted.ok) return null;
+      if (operation?.response?.name !== member.name || !member.name?.startsWith(path + "/")) return undefined;
+      const receipt = { name: member.name, createTime: member.createTime };
+      return validMembershipReceipt(receipt) ? receipt : undefined;
+    },
+    async removeOwnedMember(group, email, receipt) {
+      const path = await membershipsPath(group);
+      if (!validMembershipReceipt(receipt) || !receipt.name.startsWith(path + "/")) {
+        throw new Error("Membership receipt belongs to a different group.");
+      }
+      const member = await findMember(path, email);
+      if (!member) return "revoked";
+      if (member.name !== receipt.name || member.createTime !== receipt.createTime ||
+          !member.roles?.length || member.roles.some(role => role.name !== "MEMBER")) return "preserved";
+      // Storage is shared across channels. An independently active production
+      // membership also relies on it, even if the preview order first added it.
+      if (group === "suncoast-research-storage-1gb" &&
+          activeMember(await findMember(await membershipsPath("research_application_users"), email))) return "preserved";
+      const deleted = await call(receipt.name, undefined, undefined, "DELETE");
+      if (!deleted.ok && deleted.status !== 404) throw new Error("Google Groups membership deletion failed.");
+      if (deleted.ok && (await deleted.json()).error) throw new Error("Google Groups membership deletion failed.");
+      if ((await findMember(path, email))?.name === receipt.name) {
+        throw new Error("Google Groups membership deletion is awaiting confirmation.");
+      }
+      return "revoked";
     },
   };
 }

@@ -1,9 +1,11 @@
 import { createServer } from "node:http";
 import { signalGroups } from "../google-group-grants.mjs";
+import { validMembershipReceipt } from "./directory.mjs";
 
 const previewGroups = new Set(signalGroups("preview"));
 const previewCheck = "/v1/signal/preview/check";
 const previewGrant = "/v1/signal/preview/memberships";
+const previewRevoke = "/v1/signal/preview/revoke";
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function respond(response, status, payload) {
@@ -35,25 +37,31 @@ export function createMembershipService({ directory, readPreviewEmails }) {
     if (request.method === "GET" && request.url === "/healthz") {
       return respond(response, 200, { ok: true });
     }
-    if (request.method !== "POST" || ![previewCheck, previewGrant].includes(request.url)) {
+    if (request.method !== "POST" || ![previewCheck, previewGrant, previewRevoke].includes(request.url)) {
       return respond(response, 404, { error: "not_found" });
     }
     try {
       const input = await readInput(request);
       const isGrant = request.url === previewGrant;
+      const isRevoke = request.url === previewRevoke;
       const keys = Object.keys(input ?? {}).sort().join(",");
-      if (keys !== (isGrant ? "email,group" : "email") ||
+      const expectedKeys = isRevoke ? "email,group,receipt" : isGrant ? "email,group" : "email";
+      if (keys !== expectedKeys || (isRevoke && !validMembershipReceipt(input.receipt)) ||
           typeof input?.email !== "string" || input.email.length > 254 || !emailPattern.test(input.email)) {
         return respond(response, 400, { error: "invalid_membership_request" });
       }
       const email = input.email.toLowerCase();
       const allowed = new Set((await readPreviewEmails()).split(",").map(value => value.trim().toLowerCase()).filter(Boolean));
-      if (!allowed.has(email) || (isGrant && !previewGroups.has(input.group))) {
+      if (!allowed.has(email) || ((isGrant || isRevoke) && !previewGroups.has(input.group))) {
         return respond(response, 403, { error: "preview_membership_forbidden" });
       }
       if (isGrant) {
-        await directory.ensureMember(input.group, email);
-        return respond(response, 200, { result: "verified" });
+        const receipt = await directory.ensureMember(input.group, email);
+        return respond(response, 200, { result: "verified", receipt });
+      }
+      if (isRevoke) {
+        const result = await directory.removeOwnedMember(input.group, email, input.receipt);
+        return respond(response, 200, { result });
       }
       await Promise.all([...previewGroups].map(group => directory.checkGroup(group)));
       return respond(response, 200, { result: "ready" });

@@ -32,11 +32,11 @@ export function previewWorkspaceWorker({ store, origin, request = fetch, now = D
         method: "POST",
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ action: provision ? "provision" : "cleanup", principal: command.principal }),
-        signal: AbortSignal.timeout(35000),
+        signal: AbortSignal.timeout(provision ? 35_000 : 100_000),
         redirect: "error",
       });
       if ([400, 409].includes(response.status)) {
-        store.completeFulfillmentCommand(command, "rejected");
+        store.completeFulfillmentCommand(command, !provision && response.status === 409 ? "review_required" : "rejected");
         return;
       }
       if (!response.ok) throw new Error("Preview workspace service unavailable.");

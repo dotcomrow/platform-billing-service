@@ -143,6 +143,13 @@ to the existing notification service. An accepted request can be traced by
 order ID in the notification delivery history. The rule is saved at checkout,
 so use a new checkout when testing a rule change.
 
+Add a **Subscription canceled → Queue notification** rule with the target
+`signal.preview.cancellation` and empty inputs to send a completion email.
+The worker waits for effective cancellation, confirmed workspace cleanup, and
+resolution of both group revocations. Independently held memberships can be
+preserved. A cancellation scheduled for the end of a billing period still
+has active access until that date.
+
 Deploy the dedicated Vault role first. Publish the reviewed billing image from
 `prod`, then reconcile the shared service's Argo application. If billing already
 started with the previous image, roll it forward using the newly published

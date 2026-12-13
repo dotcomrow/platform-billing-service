@@ -87,8 +87,9 @@ export async function createIdentity({ sandbox, origin, settings }) {
       }
       const principal = typeof claims.suncoast_identity_id === "string" &&
         /^google:[A-Za-z0-9_-]{1,128}$/.test(claims.suncoast_identity_id) ? claims.suncoast_identity_id : null;
-      save(res, { account: JSON.stringify([claims.iss, claims.sub]), email: claims.email, principal }, lifetime);
-      return flow.after;
+      const person = { account: JSON.stringify([claims.iss, claims.sub]), email: claims.email, principal };
+      save(res, person, lifetime);
+      return { after: flow.after, person };
     },
     logout(req, res) {
       sessions.delete(keyOf(req));

@@ -7,6 +7,7 @@ import { googleGroupGrantWorker, matchesSignalGroupRules, signalMembershipClient
 import { createIdentity } from "./identity.mjs";
 import { billingProviders } from "./providers.mjs";
 import { openStore } from "./store.mjs";
+import { signalHandoff } from "./signal-handoff.mjs";
 import { previewWorkspaceHandlers, previewWorkspaceWorker } from "./preview-workspace-worker.mjs";
 import { cancellationPage, catalogPage, demoCheckout, layout, profilePage } from "./views.mjs";
 
@@ -34,7 +35,6 @@ if (sandbox && ((!cms && !settings.BILLING_CATALOG) || !settings.BILLING_DB)) {
   throw new Error("Sandbox mode requires a catalog source and a separate database path.");
 }
 const localCatalog = cms ? null : readCatalog(settings.BILLING_CATALOG, { sandbox });
-const home = localCatalog?.size ? `/signup/${localCatalog.keys().next().value}` : "/";
 const store = openStore(settings.BILLING_DB ?? "billing-demo.sqlite", mode);
 const workspaceOrigin = settings.BILLING_SIGNAL_PREVIEW_WORKSPACE_ORIGIN;
 if (workspaceOrigin) {
@@ -45,6 +45,14 @@ if (workspaceOrigin) {
   setInterval(() => void runWork(), 4000).unref();
 }
 const hostedPreview = sandbox && origin === "https://billing-preview.suncoast.systems";
+const accountUrl = settings.BILLING_ACCOUNT_URL ? new URL(settings.BILLING_ACCOUNT_URL) : null;
+if (accountUrl && (accountUrl.protocol !== "https:" || accountUrl.username || accountUrl.password ||
+    !accountUrl.hostname.endsWith(".suncoast.systems") || !/\/realms\/external\/account\/?$/.test(accountUrl.pathname))) {
+  throw new Error("BILLING_ACCOUNT_URL must be the Suncoast external Keycloak Account Console.");
+}
+const handoff = hostedPreview && settings.BILLING_SIGNAL_PRODUCT_URL
+  ? signalHandoff(settings.BILLING_SIGNAL_PRODUCT_URL, accountUrl) : null;
+const home = handoff?.productUrl ?? (localCatalog?.size ? `/signup/${localCatalog.keys().next().value}` : "/");
 const groupOrigin = settings.BILLING_GOOGLE_GROUPS_ORIGIN;
 const membership = hostedPreview && groupOrigin ? signalMembershipClient(groupOrigin) : null;
 if (membership) {
@@ -65,15 +73,11 @@ if (sandbox && (checkoutProvider === "stripe" || settings.STRIPE_SECRET_KEY || s
   adapters.push(stripeSandbox({
     key: settings.STRIPE_SECRET_KEY, secret: settings.STRIPE_WEBHOOK_SECRET, origin, store,
     getPortalConfiguration: cms ? () => cms.portalConfiguration(origin) : () => portalConfiguration,
+    signalReturns: handoff?.providerReturns,
   }));
 }
 const providers = sandbox ? billingProviders(adapters, checkoutProvider, store) : null;
 const identity = await createIdentity({ sandbox, origin, settings });
-const accountUrl = settings.BILLING_ACCOUNT_URL ? new URL(settings.BILLING_ACCOUNT_URL) : null;
-if (accountUrl && (accountUrl.protocol !== "https:" || accountUrl.username || accountUrl.password ||
-    !accountUrl.hostname.endsWith(".suncoast.systems") || !/\/realms\/external\/account\/?$/.test(accountUrl.pathname))) {
-  throw new Error("BILLING_ACCOUNT_URL must be the Suncoast external Keycloak Account Console.");
-}
 const formDestinations = sandbox
   ? `'self' ${new URL(settings.OIDC_ISSUER).origin} https://accounts.google.com ${providers.origins.join(" ")}`
   : "'self'";
@@ -138,6 +142,59 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
     layout(heading, `<section class="panel"><h1>${heading}</h1><p>${explanation}</p>
     <a href="${home}">Return to plans</a></section>`, context), status);
 
+  async function startCheckout(buyer, app, plan, planKey) {
+    const signalSignup = hostedPreview && app.key === "research";
+    if (signalSignup && (!membership || !workspaceOrigin || !buyer.principal || !plan ||
+        plan.key !== "storage-1gb" || !matchesSignalGroupRules(plan, "preview"))) {
+      return problem("Preview enrollment unavailable", "The Signal preview plan is waiting for Google Groups enrollment to be configured.", 503);
+    }
+    let order = store.open(buyer.account, app.key);
+    if (!order) {
+      if (!plan) return problem("Plan unavailable", "Choose an available subscription plan.", 404);
+      const requiresWorkspace = sandbox && app.key === "research" && plan.fulfillmentRules?.some(rule =>
+        rule.action === "run_app_handler" && Object.values(previewWorkspaceHandlers).includes(rule.target));
+      if (requiresWorkspace && (!workspaceOrigin || !buyer.principal ||
+          new URL(app.appUrl).origin !== "https://research-preview.suncoast.systems")) {
+        return problem("Test workspace unavailable", "Sign in again or try after the preview workspace service is enabled.", 503);
+      }
+      if (providers && !providers.available(plan)) {
+        return problem("Plan unavailable", "This plan is unavailable for checkout right now.", 409);
+      }
+      const checkoutPlan = signalSignup ? { ...plan, googleGroups: "preview" } : plan;
+      order = store.reserve(buyer, app, checkoutPlan, providers?.checkout.id);
+    }
+    if (order.state !== "pending" || order.plan !== planKey) return redirect(response, handoff?.transactions() ?? "/profile");
+    if (signalSignup && JSON.parse(order.snapshot).googleGroups !== "preview") {
+      return problem("Previous checkout pending", "The earlier sandbox checkout must expire before starting this enrollment test.", 409);
+    }
+    if (!providers) return redirect(response, `/demo/checkout/${order.id}`);
+    if (signalSignup) {
+      try {
+        await membership.checkBuyer(buyer.email);
+      } catch {
+        return problem("Preview enrollment unavailable", "Google Groups enrollment is temporarily unavailable.", 503);
+      }
+    }
+    const provider = providers.forOrder(order);
+    return redirectForProvider(response, provider, await provider.checkout(order));
+  }
+
+  async function openTransactions(buyer, action) {
+    const cancel = action === "cancel";
+    const active = store.open(buyer.account, "research");
+    const order = active?.state === "active" ? active
+      : cancel ? null : store.latestEndedOrder(buyer.account, "research");
+    if (!order?.customer || (cancel && !order.subscription)) {
+      return redirect(response, handoff.transactions("no-subscription"));
+    }
+    if (cancel && store.terms(order.id)?.cancel_at) {
+      return redirect(response, handoff.transactions("cancellation-pending"));
+    }
+    const provider = providers.forOrder(order);
+    const destination = cancel ? await provider.cancel(order) : await provider.portal(order);
+    return redirectForProvider(response, provider, destination);
+  }
+
   try {
     if (request.headers.host !== base.host) return response.writeHead(421).end();
     const url = new URL(request.url, origin);
@@ -175,12 +232,43 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
         </section>`, context));
     }
     if (method === "GET" && path === "/auth/callback" && sandbox) {
-      try { return redirect(response, await identity.callback(request, response, url)); }
+      let signIn;
+      try { signIn = await identity.callback(request, response, url); }
       catch { return problem("Sign-in could not be completed", "Return to your plan and try again with an approved Google test account.", 401); }
+      const { after, person: buyer } = signIn;
+      if (typeof after === "string") return redirect(response, after);
+      if (!handoff) return redirect(response, home);
+      if (after.action === "checkout") {
+        const catalog = cms ? await cms.catalog("research") : localCatalog;
+        const app = catalog.get("research");
+        if (!app) return redirect(response, handoff.productUrl);
+        return await startCheckout(buyer, app, app.plans.get("storage-1gb"), "storage-1gb");
+      }
+      if (after.action === "manage" || after.action === "cancel") {
+        return await openTransactions(buyer, after.action);
+      }
+      return redirect(response, home);
+    }
+    if (handoff && method === "GET") {
+      if (path === "/signup/research" || path === "/checkout/research/storage-1gb") {
+        return redirect(response, await identity.begin(request, response, { action: "checkout" }));
+      }
+      if (path === "/transactions/research/manage" || path === "/transactions/research/cancel") {
+        const action = path.endsWith("/cancel") ? "cancel" : "manage";
+        return redirect(response, await identity.begin(request, response, { action }));
+      }
+      if (path === "/profile" || /^\/profile\/subscriptions\/[^/]+\/cancel$/.test(path)) {
+        const returned = url.searchParams.get("return");
+        return redirect(response, handoff.transactions(["checkout", "portal"].includes(returned) ? returned : undefined));
+      }
+      if (path === "/apps/research") return redirect(response, handoff.productUrl);
     }
     if (method === "POST" && path === "/auth/logout") {
       identity.logout(request, response);
       return redirect(response, home);
+    }
+    if (handoff && method === "POST" && path.startsWith("/profile/")) {
+      return redirect(response, handoff.transactions());
     }
     if (method === "GET" && path === "/profile") {
       const cancel = url.searchParams.get("view") === "cancel";
@@ -203,43 +291,12 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
       const plan = app?.plans.get(parts[4]);
       if (app && method === "POST" && parts[1] === "apps" && parts[3] === "checkout" && parts.length === 5) {
         if (!person?.account && sandbox) {
-          return redirect(response, await identity.begin(request, response, `/signup/${app.key}`));
+          const after = handoff && app.key === "research" && parts[4] === "storage-1gb"
+            ? { action: "checkout" } : `/signup/${app.key}`;
+          return redirect(response, await identity.begin(request, response, after));
         }
         const buyer = person?.account ? person : identity.demo(request, response);
-        const signalSignup = hostedPreview && app.key === "research";
-        if (signalSignup && (!membership || !workspaceOrigin || !buyer.principal || !plan ||
-            plan.key !== "storage-1gb" || !matchesSignalGroupRules(plan, "preview"))) {
-          return problem("Preview enrollment unavailable", "The Signal preview plan is waiting for Google Groups enrollment to be configured.", 503);
-        }
-        let order = store.open(buyer.account, app.key);
-        if (!order) {
-          if (!plan) return problem("Plan unavailable", "Choose an available subscription plan.", 404);
-          const requiresWorkspace = sandbox && app.key === "research" && plan.fulfillmentRules?.some(rule =>
-            rule.action === "run_app_handler" && Object.values(previewWorkspaceHandlers).includes(rule.target));
-          if (requiresWorkspace && (!workspaceOrigin || !buyer.principal ||
-              new URL(app.appUrl).origin !== "https://research-preview.suncoast.systems")) {
-            return problem("Test workspace unavailable", "Sign in again or try after the preview workspace service is enabled.", 503);
-          }
-          if (providers && !providers.available(plan)) {
-            return problem("Plan unavailable", "This plan is unavailable for checkout right now.", 409);
-          }
-          const checkoutPlan = signalSignup ? { ...plan, googleGroups: "preview" } : plan;
-          order = store.reserve(buyer, app, checkoutPlan, providers?.checkout.id);
-        }
-        if (order.state !== "pending" || order.plan !== parts[4]) return redirect(response, "/profile");
-        if (signalSignup && JSON.parse(order.snapshot).googleGroups !== "preview") {
-          return problem("Previous checkout pending", "The earlier sandbox checkout must expire before starting this enrollment test.", 409);
-        }
-        if (!providers) return redirect(response, `/demo/checkout/${order.id}`);
-        if (signalSignup) {
-          try {
-            await membership.checkBuyer(buyer.email);
-          } catch {
-            return problem("Preview enrollment unavailable", "Google Groups enrollment is temporarily unavailable.", 503);
-          }
-        }
-        const provider = providers.forOrder(order);
-        return redirectForProvider(response, provider, await provider.checkout(order));
+        return await startCheckout(buyer, app, plan, parts[4]);
       }
     }
 

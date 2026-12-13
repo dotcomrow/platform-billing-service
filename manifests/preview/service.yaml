@@ -80,6 +80,8 @@ spec:
               value: https://auth.suncoast.systems/realms/external
             - name: OIDC_CLIENT_ID
               value: platform-billing-preview
+            - name: BILLING_SIGNAL_PRODUCT_URL
+              value: https://www-preview.suncoast.systems/products/signal
             - name: BILLING_ACCOUNT_URL
               value: https://auth.suncoast.systems/realms/external/account/
           envFrom:

@@ -3,7 +3,7 @@ import { createReadStream, existsSync } from "node:fs";
 import { readCatalog } from "./catalog.mjs";
 import { directusCatalog } from "./directus-catalog.mjs";
 import { stripeSandbox } from "./checkout.mjs";
-import { googleGroupClient, googleGroupCredential, googleGroupGrantWorker, matchesSignalGroupRules } from "./google-group-grants.mjs";
+import { googleGroupGrantWorker, matchesSignalGroupRules, signalMembershipClient } from "./google-group-grants.mjs";
 import { createIdentity } from "./identity.mjs";
 import { billingProviders } from "./providers.mjs";
 import { openStore } from "./store.mjs";
@@ -45,13 +45,13 @@ if (workspaceOrigin) {
   setInterval(() => void runWork(), 4000).unref();
 }
 const hostedPreview = sandbox && origin === "https://billing-preview.suncoast.systems";
-const googleCredential = settings.BILLING_GOOGLE_GROUPS_CREDENTIAL_FILE;
-const googleGroupsEnabled = hostedPreview && googleCredential && existsSync(googleCredential);
-if (googleGroupsEnabled) {
+const groupOrigin = settings.BILLING_GOOGLE_GROUPS_ORIGIN;
+const membership = hostedPreview && groupOrigin ? signalMembershipClient(groupOrigin) : null;
+if (membership) {
   const allowedEmails = new Set((settings.BILLING_PREVIEW_TEST_EMAILS ?? "").split(",")
     .map(email => email.trim().toLowerCase()).filter(Boolean));
   const runGroupGrants = googleGroupGrantWorker({
-    store, ensureMember: googleGroupClient(googleGroupCredential(googleCredential)), channel: "preview", allowedEmails,
+    store, ensureMember: membership.ensureMember, channel: "preview", allowedEmails,
   });
   setInterval(() => void runGroupGrants(), 4000).unref();
 }
@@ -207,7 +207,7 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
         }
         const buyer = person?.account ? person : identity.demo(request, response);
         const signalSignup = hostedPreview && app.key === "research";
-        if (signalSignup && (!googleGroupsEnabled || !workspaceOrigin || !buyer.principal || !plan ||
+        if (signalSignup && (!membership || !workspaceOrigin || !buyer.principal || !plan ||
             plan.key !== "storage-1gb" || !matchesSignalGroupRules(plan, "preview"))) {
           return problem("Preview enrollment unavailable", "The Signal preview plan is waiting for Google Groups enrollment to be configured.", 503);
         }
@@ -231,6 +231,13 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
           return problem("Previous checkout pending", "The earlier sandbox checkout must expire before starting this enrollment test.", 409);
         }
         if (!providers) return redirect(response, `/demo/checkout/${order.id}`);
+        if (signalSignup) {
+          try {
+            await membership.checkBuyer(buyer.email);
+          } catch {
+            return problem("Preview enrollment unavailable", "Google Groups enrollment is temporarily unavailable.", 503);
+          }
+        }
         const provider = providers.forOrder(order);
         return redirectForProvider(response, provider, await provider.checkout(order));
       }

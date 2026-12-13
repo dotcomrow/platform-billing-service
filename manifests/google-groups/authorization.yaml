@@ -1,0 +1,58 @@
+apiVersion: policy.linkerd.io/v1beta3
+kind: Server
+metadata:
+  name: platform-google-groups
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: platform-google-groups }
+  port: http
+  proxyProtocol: HTTP/1
+  accessPolicy: deny
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: MeshTLSAuthentication
+metadata:
+  name: preview-billing
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  identities:
+    - platform-billing-preview.billing-preview.serviceaccount.identity.linkerd.cluster.local
+---
+apiVersion: policy.linkerd.io/v1alpha1
+kind: AuthorizationPolicy
+metadata:
+  name: platform-google-groups-preview-billing
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  targetRef:
+    group: policy.linkerd.io
+    kind: Server
+    name: platform-google-groups
+  requiredAuthenticationRefs:
+    - group: policy.linkerd.io
+      kind: MeshTLSAuthentication
+      name: preview-billing
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: platform-google-groups
+  annotations:
+    argocd.argoproj.io/sync-wave: "-1"
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: platform-google-groups }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: billing-preview }
+          podSelector:
+            matchLabels: { app.kubernetes.io/name: platform-billing-preview }
+      ports:
+        - { protocol: TCP, port: 8080 }
+        - { protocol: TCP, port: 4143 }

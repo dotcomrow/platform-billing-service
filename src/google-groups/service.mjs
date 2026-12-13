@@ -1,0 +1,65 @@
+import { createServer } from "node:http";
+import { signalGroups } from "../google-group-grants.mjs";
+
+const previewGroups = new Set(signalGroups("preview"));
+const previewCheck = "/v1/signal/preview/check";
+const previewGrant = "/v1/signal/preview/memberships";
+const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function respond(response, status, payload) {
+  response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" });
+  response.end(JSON.stringify(payload));
+}
+
+async function readInput(request) {
+  if (request.headers["content-type"]?.split(";")[0] !== "application/json") return null;
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > 1024) return null;
+    chunks.push(chunk);
+  }
+  try {
+    const value = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+export function createMembershipService({ directory, readPreviewEmails }) {
+  // The Linkerd Server policy authenticates the calling workload before requests reach this port.
+  // Every preview operation also checks the target group and recipient here.
+  return createServer({ requestTimeout: 25_000, headersTimeout: 5000 }, async (request, response) => {
+    if (request.method === "GET" && request.url === "/healthz") {
+      return respond(response, 200, { ok: true });
+    }
+    if (request.method !== "POST" || ![previewCheck, previewGrant].includes(request.url)) {
+      return respond(response, 404, { error: "not_found" });
+    }
+    try {
+      const input = await readInput(request);
+      const isGrant = request.url === previewGrant;
+      const keys = Object.keys(input ?? {}).sort().join(",");
+      if (keys !== (isGrant ? "email,group" : "email") ||
+          typeof input?.email !== "string" || input.email.length > 254 || !emailPattern.test(input.email)) {
+        return respond(response, 400, { error: "invalid_membership_request" });
+      }
+      const email = input.email.toLowerCase();
+      const allowed = new Set((await readPreviewEmails()).split(",").map(value => value.trim().toLowerCase()).filter(Boolean));
+      if (!allowed.has(email) || (isGrant && !previewGroups.has(input.group))) {
+        return respond(response, 403, { error: "preview_membership_forbidden" });
+      }
+      if (isGrant) {
+        await directory.ensureMember(input.group, email);
+        return respond(response, 200, { result: "verified" });
+      }
+      await Promise.all([...previewGroups].map(group => directory.checkGroup(group)));
+      return respond(response, 200, { result: "ready" });
+    } catch {
+      console.warn("Preview Google Groups request could not be completed.");
+      return respond(response, 503, { error: "google_groups_unavailable" });
+    }
+  });
+}

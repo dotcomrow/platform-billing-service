@@ -120,22 +120,24 @@ In the preview Directus offer, set the base group to
 `research_application_users` and `suncoast-research-storage-1gb`. Only hosted
 sandbox billing runs this enrollment worker today.
 
-Enable the Cloud Identity API for the preview billing service account. Give the
-service account group-level access to manage the two preview memberships. Use
-the group-only service-account setup in Google's
-[Groups API documentation](https://docs.cloud.google.com/identity/docs/how-to/setup).
-Store its JSON credential under
-`secret/data/platform-billing-preview-google-group-service-account` as
-`value` through the existing synced secret store. Deploy after the Vault
-reader policy and credential are in place. Keycloak's membership reader keeps its
-read-only identity. Restart the billing deployment after the initial credential
-arrives if it was started earlier.
+The `platform-google-groups` service runs separately in its own namespace.
+Vault Agent supplies the platform Groups credential and the approved preview
+tester list to that service. Billing authenticates through Linkerd and calls
+the private preview API. The service permits only the two Signal preview
+groups and recipients on the approved tester list. Additional callers and
+group mappings need their own reviewed workload policy.
 
-The hosted preview offer requires the Google credential and an exact preview
-group mapping before starting checkout. On verified trial activation, billing
-creates the test workspace, confirms the 1 GB membership, and then confirms
-the preview access group. The subscriptions page reports the outcome. Use a
-fresh Research sign-in to pick up the updated membership.
+The hosted preview offer checks both groups through the membership service
+before opening Stripe Checkout. On a verified trial, billing provisions the
+workspace, confirms the 1 GB membership, then confirms the preview access group.
+Use **Subscriptions → Refresh status**, then sign in to Research preview again
+once both grants are confirmed.
+
+Deploy the dedicated Vault role first. Publish the reviewed billing image from
+`prod`, then reconcile the shared service's Argo application. If billing already
+started with the previous image, roll it forward using the newly published
+image. Verify that the billing workload can reach the membership check and
+that an unrelated workload is denied before a live checkout test.
 
 This worker adds memberships. Effective cancellation still cleans up the
 sandbox workspace. The shared 1 GB group requires cross-environment grant

@@ -7,11 +7,17 @@ const imagePath = id => `/assets/billing/${id}`;
 
 const meshOrigin = "http://directus-service.directus.svc.cluster.local:8055";
 
-export function directusCatalog({ baseUrl, token, tokenFile, sandbox }, request = fetch) {
+export function directusCatalog({ baseUrl, token, tokenFile, sandbox, channel = sandbox ? "preview" : undefined }, request = fetch) {
   const base = new URL(baseUrl);
   const trustedTransport = base.protocol === "https:" || (sandbox === true && base.origin === meshOrigin);
   if (!trustedTransport || base.username || base.password || base.pathname !== "/" ||
       base.hash || base.search || (!tokenFile && !token)) throw new Error("Configure a trusted Directus origin and scoped billing reader token.");
+
+  if (!["preview", "prod"].includes(channel) || (sandbox && channel !== "preview")) {
+    throw new Error("Configure a Directus billing release channel that matches the service environment.");
+  }
+  const publishedChannel = { "filter[status][_eq]": "published", "filter[release_channel][_eq]": channel };
+  const isPublishedHere = row => row.status === "published" && row.release_channel === channel;
 
   async function read(path, params) {
     const activeToken = tokenFile ? (await readFile(tokenFile, "utf8")).trim() : token;
@@ -28,12 +34,12 @@ export function directusCatalog({ baseUrl, token, tokenFile, sandbox }, request 
 
   async function catalog(slug) {
     const response = await read("/items/cms_billing_pages", {
-      fields: "slug,name,status,description,image_id,image_alt,app_url,required_groups,plans",
-      "filter[status][_eq]": "published", ...(slug ? { "filter[slug][_eq]": slug } : {}),
+      fields: "slug,name,status,description,image_id,image_alt,app_url,required_groups,plans,release_channel",
+      ...publishedChannel, ...(slug ? { "filter[slug][_eq]": slug } : {}),
       sort: "name", limit: slug ? "1" : "100", _: Date.now().toString(),
     });
     const { data } = await response.json();
-    const records = data.filter(row => row.status === "published" && (!slug || row.slug === slug));
+    const records = data.filter(row => isPublishedHere(row) && (!slug || row.slug === slug));
     return parseCatalog(records.map(row => {
       if (!imageIdPattern.test(row.image_id)) throw new Error("The billing page needs a managed Directus image.");
       return {
@@ -45,12 +51,12 @@ export function directusCatalog({ baseUrl, token, tokenFile, sandbox }, request 
   }
 
   async function portalConfiguration(expectedOrigin) {
-    const response = await read("/items/cms_billing_settings/preview", {
-      fields: "billing_origin,stripe_portal_configuration_id", _: Date.now().toString(),
+    const response = await read(`/items/cms_billing_settings/${channel}`, {
+      fields: "id,billing_origin,stripe_portal_configuration_id", _: Date.now().toString(),
     });
     const { data } = await response.json();
-    if (data.billing_origin !== expectedOrigin || !/^bpc_[A-Za-z0-9]+$/.test(data.stripe_portal_configuration_id)) {
-      throw new Error("The billing origin or Stripe portal configuration does not match the sandbox deployment.");
+    if (data.id !== channel || data.billing_origin !== expectedOrigin || !/^bpc_[A-Za-z0-9]+$/.test(data.stripe_portal_configuration_id)) {
+      throw new Error("The billing origin or Stripe portal configuration does not match this billing deployment.");
     }
     return data.stripe_portal_configuration_id;
   }
@@ -58,11 +64,11 @@ export function directusCatalog({ baseUrl, token, tokenFile, sandbox }, request 
   async function asset(id) {
     if (!imageIdPattern.test(id)) return null;
     const reference = await read("/items/cms_billing_pages", {
-      fields: "image_id,status", limit: "1", "filter[status][_eq]": "published", "filter[image_id][_eq]": id,
+      fields: "image_id,status,release_channel", limit: "1", ...publishedChannel, "filter[image_id][_eq]": id,
       _: Date.now().toString(),
     });
     const { data } = await reference.json();
-    if (!data.some(row => row.status === "published" && row.image_id === id)) return null;
+    if (!data.some(row => isPublishedHere(row) && row.image_id === id)) return null;
     const response = await read(`/assets/${id}`);
     const type = response.headers.get("content-type")?.split(";")[0];
     if (!imageTypes.has(type)) return null;

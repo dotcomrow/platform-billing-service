@@ -70,6 +70,8 @@ spec:
               value: /var/lib/billing/billing.sqlite
             - name: BILLING_SIGNAL_PREVIEW_WORKSPACE_ORIGIN
               value: http://research-billing-preview.research.svc.cluster.local:8081
+            - name: BILLING_SIGNAL_PREVIEW_ONBOARDING_ORIGIN
+              value: http://platform-notification-billing-preview.directus.svc.cluster.local:8082
             - name: BILLING_GOOGLE_GROUPS_ORIGIN
               value: http://platform-google-groups.platform-google-groups.svc.cluster.local:8080
             - name: BILLING_DIRECTUS_URL

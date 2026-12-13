@@ -10,7 +10,7 @@ npm test
 npm start
 ```
 
-The app catalog configures each application's name, description, image, URL, base groups, and plans. The bundled catalog offers only the 1 GB Research tier at an illustrative USD monthly price. Initial billing is a fixed monthly or annual subscription. Metered consumption, tier switching, taxes and real delivery are outside this preview. The bundled Research image is read from the adjacent workspace.
+The app catalog configures each application's name, description, image, URL, base groups, and plans. The bundled catalog offers only the 1 GB Research tier at an illustrative USD monthly price. Initial billing is a fixed monthly or annual subscription. Metered consumption, tier switching, and taxes are outside this preview. The bundled Research image is read from the adjacent workspace.
 
 ## Stripe sandbox
 
@@ -31,7 +31,7 @@ Point a Stripe sandbox webhook at `POST /webhooks/stripe` with Checkout complete
 
 Plans can set `trialDays` to the duration of a free trial. Stripe Checkout collects a card at signup. A verified zero-charge Checkout Session for a subscription in `trialing` state starts app access without recording a paid receipt. The Profile page shows when the first scheduled charge is due.
 
-Demo and hosted sandbox use a local membership ledger and a simulated email outbox. The hosted Signal sandbox also verifies its configured Google Group grants. The production handoff is to store catalog content in Directus, use Google Groups/Cloud Identity with explicit billing group bindings, and queue a Directus-backed onboarding template through the notification service. Stripe owns payment receipts and invoice history. Before enabling customer access, verify external test-user group membership and access after sign-in, cancellation without removing pre-existing or separately granted memberships, and receipt and onboarding delivery in a controlled test. This preview rejects live Stripe keys.
+Demo uses a local membership ledger and a simulated email outbox. The hosted Signal sandbox verifies its configured Google Group grants and can send a Directus-backed onboarding email. Stripe owns payment receipts and invoice history. Before enabling customer access, verify external test-user group membership and access after sign-in, cancellation without removing pre-existing or separately granted memberships, and receipt and onboarding delivery in a controlled test. This preview rejects live Stripe keys.
 
 ### Sandbox container
 
@@ -133,6 +133,15 @@ before opening Stripe Checkout. On a verified trial, billing provisions the
 workspace, confirms the 1 GB membership, then confirms the preview access group.
 Use **Subscriptions → Refresh status**, then sign in to Research preview again
 once both grants are confirmed.
+
+For real onboarding delivery, add an **Access started → Queue notification**
+rule with the target `signal.preview.onboarding` and empty inputs to the preview
+1 GB offer in Directus. Publish the matching transactional email template in
+Communications Studio. The hosted worker waits for the workspace and both
+verified memberships before sending the order ID and approved sign-in address
+to the existing notification service. An accepted request can be traced by
+order ID in the notification delivery history. The rule is saved at checkout,
+so use a new checkout when testing a rule change.
 
 Deploy the dedicated Vault role first. Publish the reviewed billing image from
 `prod`, then reconcile the shared service's Argo application. If billing already

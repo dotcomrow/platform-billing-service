@@ -6,6 +6,7 @@ import { stripeSandbox } from "./checkout.mjs";
 import { createIdentity } from "./identity.mjs";
 import { billingProviders } from "./providers.mjs";
 import { openStore } from "./store.mjs";
+import { previewWorkspaceHandlers, previewWorkspaceWorker } from "./preview-workspace-worker.mjs";
 import { cancellationPage, catalogPage, demoCheckout, layout, profilePage } from "./views.mjs";
 
 const settings = process.env;
@@ -34,6 +35,14 @@ if (sandbox && ((!cms && !settings.BILLING_CATALOG) || !settings.BILLING_DB)) {
 const localCatalog = cms ? null : readCatalog(settings.BILLING_CATALOG, { sandbox });
 const home = localCatalog?.size ? `/signup/${localCatalog.keys().next().value}` : "/";
 const store = openStore(settings.BILLING_DB ?? "billing-demo.sqlite", mode);
+const workspaceOrigin = settings.BILLING_SIGNAL_PREVIEW_WORKSPACE_ORIGIN;
+if (workspaceOrigin) {
+  if (!sandbox || origin !== "https://billing-preview.suncoast.systems") {
+    throw new Error("Signal preview workspace execution requires hosted sandbox billing.");
+  }
+  const runWork = previewWorkspaceWorker({ store, origin: workspaceOrigin });
+  setInterval(() => void runWork(), 4000).unref();
+}
 const portalConfiguration = settings.STRIPE_PORTAL_CONFIGURATION_ID;
 if (portalConfiguration && !/^bpc_[A-Za-z0-9]+$/.test(portalConfiguration)) {
   throw new Error("Use a Stripe Customer Portal configuration ID.");
@@ -188,6 +197,12 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
         let order = store.open(buyer.account, app.key);
         if (!order) {
           if (!plan) return problem("Plan unavailable", "Choose an available subscription plan.", 404);
+          const requiresWorkspace = sandbox && app.key === "research" && plan.fulfillmentRules?.some(rule =>
+            rule.action === "run_app_handler" && Object.values(previewWorkspaceHandlers).includes(rule.target));
+          if (requiresWorkspace && (!workspaceOrigin || !buyer.principal ||
+              new URL(app.appUrl).origin !== "https://research-preview.suncoast.systems")) {
+            return problem("Test workspace unavailable", "Sign in again or try after the preview workspace service is enabled.", 503);
+          }
           if (providers && !providers.available(plan)) {
             return problem("Plan unavailable", "This plan is unavailable for checkout right now.", 409);
           }

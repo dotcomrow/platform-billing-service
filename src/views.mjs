@@ -1,3 +1,4 @@
+import { previewWorkspaceHandlers } from "./preview-workspace-worker.mjs";
 export function escapeHtml(input) {
   return String(input).replace(/[&<>"']/g, character => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -24,7 +25,7 @@ export function layout(title, content, { sandbox, person, home, accountUrl }) {
         : person?.account ? '<a class="nav-link" href="/profile">Subscriptions</a>' : ""}
     </div></header>
     <main class="wrap"><div class="notice"><span class="dot" aria-hidden="true"></span>
-      ${sandbox ? "Billing sandbox · Test payments and simulated fulfillment" : "Billing preview · Sample pricing and simulated payments"}
+      ${sandbox ? "Billing sandbox · Test payments" : "Billing preview · Sample pricing and simulated payments"}
     </div>${content}</main>
     <footer class="wrap footer">Suncoast Systems <span>Subscription preview</span></footer></body></html>`;
 }
@@ -85,6 +86,10 @@ export function profilePage(store, context, { returned, cancel }) {
       const groups = store.groups(order.id);
       const messages = store.messages(order.id);
       const commands = store.commands(order.id).filter(command => command.action !== "grant_group");
+      const workspace = commands.find(command => command.target === previewWorkspaceHandlers.provision &&
+        command.action === "run_app_handler");
+      const cleanup = commands.find(command => command.target === previewWorkspaceHandlers.cleanup &&
+        command.action === "run_app_handler");
       const terms = store.terms(order.id);
       const scheduled = order.state === "active" && terms?.cancel_at;
       const trialEnd = order.state === "active" && terms?.trial_end;
@@ -101,13 +106,17 @@ export function profilePage(store, context, { returned, cancel }) {
             : !context.sandbox && scheduled ? form(`/demo/subscription/${order.id}/finish`, "Simulate end of billing period", "button secondary") : ""}
           </div>` : ""}
         ${order.state === "pending" ? `<a class="button secondary" href="/signup/${e(order.app)}">Return to plans</a>` : ""}
+        ${workspace?.result === "ready" && order.state === "active" ? `<p>Your test workspace is <strong>Signal preview test · ${e(order.id.slice(0, 8))}</strong>.</p>
+          <a class="button secondary" href="${e(plan.appUrl)}">Open Research preview</a>` : ""}
+        ${cleanup?.result === "cleaned" ? "<p>The Signal preview test workspace was cleared.</p>" : ""}
+        ${[workspace?.result, cleanup?.result].includes("rejected") ? "<p>The test workspace action needs review.</p>" : ""}
         ${groups.length ? `<details open><summary>Simulated Google Groups access</summary><ul>${groups
           .map(group => `<li>${e(group.group_key)}</li>`).join("")}</ul></details>` : ""}
         ${messages.length ? `<details><summary>Email previews</summary>${messages.map(message =>
           `<h3>${message.kind === "receipt" ? "Receipt preview" : "Getting started"}</h3>
           <p>${e(message.content)}</p>`).join("")}</details>` : ""}
-        ${commands.length ? `<details><summary>Simulated fulfillment actions</summary><ul>${commands.map(command =>
-          `<li>${command.action === "queue_notification" ? "Notification" : "Application handler"} · ${e(command.target)}</li>`
+        ${commands.length ? `<details><summary>Fulfillment actions</summary><ul>${commands.map(command =>
+          `<li>${command.action === "queue_notification" ? "Simulated notification" : "Application handler"} · ${e(command.target)}${command.result ? ` · ${e(command.result)}` : ""}</li>`
         ).join("")}</ul></details>` : ""}</article>`;
     }).join("") || (cancel ? "<p>You have no active subscriptions to cancel.</p>"
       : `<p>Choose an application plan to start a subscription.</p><a class="button" href="${e(context.home)}">Browse plans</a>`)}

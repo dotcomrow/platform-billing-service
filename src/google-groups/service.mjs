@@ -1,6 +1,7 @@
 import { createServer } from "node:http";
 import { signalGroups } from "../google-group-grants.mjs";
 import { validMembershipReceipt } from "./directory.mjs";
+import { parsePreviewEmails } from "../preview-emails.mjs";
 
 const previewGroups = new Set(signalGroups("preview"));
 const previewCheck = "/v1/signal/preview/check";
@@ -51,7 +52,7 @@ export function createMembershipService({ directory, readPreviewEmails }) {
         return respond(response, 400, { error: "invalid_membership_request" });
       }
       const email = input.email.toLowerCase();
-      const allowed = new Set((await readPreviewEmails()).split(",").map(value => value.trim().toLowerCase()).filter(Boolean));
+      const allowed = parsePreviewEmails(await readPreviewEmails());
       if (!allowed.has(email) || ((isGrant || isRevoke) && !previewGroups.has(input.group))) {
         return respond(response, 403, { error: "preview_membership_forbidden" });
       }

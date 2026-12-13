@@ -41,6 +41,7 @@ spec:
         config.linkerd.io/default-inbound-policy: deny
         config.linkerd.io/skip-outbound-ports: "8200"
         vault.hashicorp.com/agent-inject: "true"
+        vault.hashicorp.com/template-static-secret-render-interval: "1m"
         vault.hashicorp.com/role: platform-google-groups
         vault.hashicorp.com/agent-inject-containers: membership
         # Linkerd can be injected before Vault. Match the membership container explicitly.

@@ -5,6 +5,7 @@ import { directusCatalog } from "./directus-catalog.mjs";
 import { stripeSandbox } from "./checkout.mjs";
 import { googleGroupGrantWorker, matchesSignalGroupRules, signalMembershipClient } from "./google-group-grants.mjs";
 import { createIdentity } from "./identity.mjs";
+import { previewEmailReader } from "./preview-emails.mjs";
 import { billingProviders } from "./providers.mjs";
 import { openStore } from "./store.mjs";
 import { signalHandoff } from "./signal-handoff.mjs";
@@ -12,6 +13,7 @@ import { previewWorkspaceHandlers, previewWorkspaceWorker } from "./preview-work
 import { cancellationPage, catalogPage, demoCheckout, layout, profilePage } from "./views.mjs";
 
 const settings = process.env;
+const readPreviewEmails = previewEmailReader(settings);
 const mode = settings.BILLING_MODE ?? "demo";
 if (!["demo", "sandbox", "stripe-sandbox"].includes(mode)) throw new Error("Choose demo or sandbox.");
 const sandbox = mode !== "demo";
@@ -56,11 +58,9 @@ const home = handoff?.productUrl ?? (localCatalog?.size ? `/signup/${localCatalo
 const groupOrigin = settings.BILLING_GOOGLE_GROUPS_ORIGIN;
 const membership = hostedPreview && groupOrigin ? signalMembershipClient(groupOrigin) : null;
 if (membership) {
-  const allowedEmails = new Set((settings.BILLING_PREVIEW_TEST_EMAILS ?? "").split(",")
-    .map(email => email.trim().toLowerCase()).filter(Boolean));
   const runGroupGrants = googleGroupGrantWorker({
     store, ensureMember: membership.ensureMember, removeOwnedMember: membership.removeOwnedMember,
-    channel: "preview", allowedEmails,
+    channel: "preview", readPreviewEmails,
   });
   setInterval(() => void runGroupGrants(), 4000).unref();
 }
@@ -78,7 +78,7 @@ if (sandbox && (checkoutProvider === "stripe" || settings.STRIPE_SECRET_KEY || s
   }));
 }
 const providers = sandbox ? billingProviders(adapters, checkoutProvider, store) : null;
-const identity = await createIdentity({ sandbox, origin, settings });
+const identity = await createIdentity({ sandbox, origin, settings, readPreviewEmails });
 const formDestinations = sandbox
   ? `'self' ${new URL(settings.OIDC_ISSUER).origin} https://accounts.google.com ${providers.origins.join(" ")}`
   : "'self'";
@@ -132,13 +132,7 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
     `default-src 'none'; style-src 'self'; img-src 'self' https:; form-action ${formDestinations}; base-uri 'none'; frame-ancestors 'none'`);
 
   const method = request.method;
-  const person = identity.current(request);
-  const context = { sandbox, person, home, accountUrl, providers };
-  const owned = id => {
-    if (!person?.account) return null;
-    const order = store.get(id);
-    return order?.account === person.account ? order : null;
-  };
+  const context = { sandbox, person: null, home, accountUrl, providers };
   const problem = (heading, explanation, status) => html(response,
     layout(heading, `<section class="panel"><h1>${heading}</h1><p>${explanation}</p>
     <a href="${home}">Return to plans</a></section>`, context), status);
@@ -226,6 +220,14 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
       if (!asset) return response.writeHead(404).end();
       return response.writeHead(200, { "Content-Type": asset.type }).end(asset.content);
     }
+    const person = await identity.current(request);
+    context.person = person;
+    const owned = id => {
+      if (!person?.account) return null;
+      const order = store.get(id);
+      return order?.account === person.account ? order : null;
+    };
+
     if (method === "GET" && path === "/") {
       if (home !== "/") return redirect(response, home);
       return html(response, layout("Application billing", `<section class="panel"><h1>Application billing</h1>

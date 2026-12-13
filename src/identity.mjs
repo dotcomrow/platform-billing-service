@@ -1,22 +1,26 @@
 import { randomBytes } from "node:crypto";
 import * as oidc from "openid-client";
+import { previewEmailReader } from "./preview-emails.mjs";
 
 const token = () => randomBytes(32).toString("base64url");
 const lifetime = 2 * 60 * 60 * 1000;
 const emailAddress = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export async function createIdentity({ sandbox, origin, settings }) {
+export async function createIdentity({ sandbox, origin, settings, readPreviewEmails = previewEmailReader(settings) }) {
   const cookie = origin.startsWith("https:") ? "__Host-suncoast-billing" : "suncoast-billing";
   const secure = cookie.startsWith("__Host-") ? "; Secure" : "";
   const sessions = new Map();
   const write = (response, value, maxAge) => response.setHeader("Set-Cookie",
     `${cookie}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`);
-  const allowedEmails = new Set((settings.BILLING_PREVIEW_TEST_EMAILS ?? "").split(",")
-    .map(email => email.trim().toLowerCase()).filter(Boolean));
-  if ([...allowedEmails].some(email => !emailAddress.test(email)) ||
-      (sandbox && secure && !allowedEmails.size)) {
+  const requiresAllowlist = sandbox && Boolean(secure);
+  if (!(await readPreviewEmails()).size && requiresAllowlist) {
     throw new Error("Configure the allowed test email addresses for hosted sandbox sign-in.");
   }
+  async function emailAllowed(email) {
+    const emails = await readPreviewEmails();
+    return (!requiresAllowlist && !emails.size) || emails.has(email.toLowerCase());
+  }
+
   let provider;
   if (sandbox) {
     if (!settings.OIDC_ISSUER || !settings.OIDC_CLIENT_ID || !settings.OIDC_CLIENT_SECRET ||
@@ -42,16 +46,21 @@ export async function createIdentity({ sandbox, origin, settings }) {
     return req.headers.cookie?.split(";").map(part => part.trim())
       .find(part => part.startsWith(`${cookie}=`))?.slice(cookie.length + 1);
   }
-  function current(req) {
+  function currentSession(req) {
     const entry = sessions.get(keyOf(req));
     return entry && entry.expires > Date.now() ? entry : null;
   }
 
   return {
-    current,
+    async current(req) {
+      const session = currentSession(req);
+      if (!sandbox || !session?.account || await emailAllowed(session.email)) return session;
+      sessions.delete(keyOf(req));
+      return null;
+    },
     demo(req, res) {
       if (sandbox) throw new Error("Demo identity unavailable.");
-      const existing = current(req);
+      const existing = currentSession(req);
       if (existing?.account) return existing;
       return save(res, {
         account: `demo:${token()}`, email: "researcher@example.test",
@@ -70,7 +79,7 @@ export async function createIdentity({ sandbox, origin, settings }) {
       });
     },
     async callback(req, res, url) {
-      const flow = current(req);
+      const flow = currentSession(req);
       if (!flow?.verifier) throw new Error("Sign-in session expired.");
       sessions.delete(keyOf(req));
       const result = await oidc.authorizationCodeGrant(provider, url, {
@@ -82,7 +91,7 @@ export async function createIdentity({ sandbox, origin, settings }) {
           typeof claims.email !== "string" || !emailAddress.test(claims.email)) {
         throw new Error("A verified Google email is required.");
       }
-      if (allowedEmails.size && !allowedEmails.has(claims.email.toLowerCase())) {
+      if (!await emailAllowed(claims.email)) {
         throw new Error("This account is not configured for sandbox checkout.");
       }
       const principal = typeof claims.suncoast_identity_id === "string" &&

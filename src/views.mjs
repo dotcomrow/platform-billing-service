@@ -85,7 +85,11 @@ export function profilePage(store, context, { returned, cancel }) {
       const plan = JSON.parse(order.snapshot);
       const groups = store.groups(order.id);
       const messages = store.messages(order.id);
-      const commands = store.commands(order.id).filter(command => command.action !== "grant_group");
+      const fulfillment = store.commands(order.id);
+      const grants = fulfillment.filter(command => command.action === "grant_group");
+      const groupsReady = grants.length > 0 && grants.length === plan.groups.length &&
+        grants.every(grant => grant.result === "verified");
+      const commands = fulfillment.filter(command => command.action !== "grant_group");
       const workspace = commands.find(command => command.target === previewWorkspaceHandlers.provision &&
         command.action === "run_app_handler");
       const cleanup = commands.find(command => command.target === previewWorkspaceHandlers.cleanup &&
@@ -107,10 +111,14 @@ export function profilePage(store, context, { returned, cancel }) {
           </div>` : ""}
         ${order.state === "pending" ? `<a class="button secondary" href="/signup/${e(order.app)}">Return to plans</a>` : ""}
         ${workspace?.result === "ready" && order.state === "active" ? `<p>Your test workspace is <strong>Signal preview test · ${e(order.id.slice(0, 8))}</strong>.</p>
-          <a class="button secondary" href="${e(plan.appUrl)}">Open Research preview</a>` : ""}
+          ${!plan.googleGroups || groupsReady ? `<a class="button secondary" href="${e(plan.appUrl)}">Open Research preview</a>` : ""}` : ""}
         ${cleanup?.result === "cleaned" ? "<p>The Signal preview test workspace was cleared.</p>" : ""}
         ${[workspace?.result, cleanup?.result].includes("rejected") ? "<p>The test workspace action needs review.</p>" : ""}
-        ${groups.length ? `<details open><summary>Simulated Google Groups access</summary><ul>${groups
+        ${plan.googleGroups && order.state === "active" ?
+          `<p role="status">${groupsReady ? "Google Groups membership verified. Sign in again to refresh your app access."
+            : grants.some(grant => grant.result === "rejected") ? "Google Groups enrollment needs review."
+              : "Google Groups enrollment is in progress. Refresh to check your access."}</p>` : ""}
+        ${groups.length ? `<details open><summary>${plan.googleGroups ? "Google Groups for this plan" : "Simulated Google Groups access"}</summary><ul>${groups
           .map(group => `<li>${e(group.group_key)}</li>`).join("")}</ul></details>` : ""}
         ${messages.length ? `<details><summary>Email previews</summary>${messages.map(message =>
           `<h3>${message.kind === "receipt" ? "Receipt preview" : "Getting started"}</h3>

@@ -30,7 +30,7 @@ Point a Stripe sandbox webhook at `POST /webhooks/stripe` with Checkout complete
 
 Plans can set `trialDays` to the duration of a free trial. Stripe Checkout collects a card at signup. A verified zero-charge Checkout Session for a subscription in `trialing` state starts app access without recording a paid receipt. The Profile page shows when the first scheduled charge is due.
 
-Both modes use a local membership ledger and a simulated email outbox. The production handoff is to store catalog content in Directus, use Google Groups/Cloud Identity with explicit billing group bindings, and queue a Directus-backed onboarding template through the notification service. Stripe owns payment receipts and invoice history. Before enabling customer access, verify external test-user group membership and access after sign-in, cancellation without removing pre-existing or separately granted memberships, and receipt and onboarding delivery in a controlled test. This preview rejects live Stripe keys.
+Demo and hosted sandbox use a local membership ledger and a simulated email outbox. The hosted Signal sandbox also verifies its configured Google Group grants. The production handoff is to store catalog content in Directus, use Google Groups/Cloud Identity with explicit billing group bindings, and queue a Directus-backed onboarding template through the notification service. Stripe owns payment receipts and invoice history. Before enabling customer access, verify external test-user group membership and access after sign-in, cancellation without removing pre-existing or separately granted memberships, and receipt and onboarding delivery in a controlled test. This preview rejects live Stripe keys.
 
 ### Sandbox container
 
@@ -85,8 +85,8 @@ orders and plans that use default fulfillment keep their existing behavior.
 Preview stores each configured command with the subscription transition in
 SQLite. Retries deduplicate by order, event, action and target. The billing
 profile shows simulated notification and application handler requests.
-The sandbox does not run handler code, send notifications, or change real
-Google Workspace membership.
+The hosted Signal sandbox runs the workspace and Google Group fulfillment
+described below. Notification requests are simulated.
 
 An application handler key identifies reviewed code in an eventual consumer.
 Consumers should resolve keys against an app-scoped registry, validate the
@@ -103,10 +103,40 @@ Set the plan's **Access starts** application handler to
 the verified account and sandbox order determine the workspace. The worker
 uses the private mesh endpoint and retries temporary failures. The subscription
 screen identifies the disposable workspace and reports when database cleanup
-completes. Group grants and notifications remain simulated in billing preview.
+completes.
 
 Deploy the Research handler and its Linkerd policy before enabling the billing
 worker. The billing deployment must use the dedicated preview service account
 and the private Research service origin specified in its preview manifests.
 Verify the authorized billing workload can reach the route and that unrelated
 workloads are denied before publishing the Signal signup offer.
+
+### Signal Google Group enrollment
+
+In the preview Directus offer, set the base group to
+`suncoast-research-preview-testers` and the 1 GB plan group to
+`suncoast-research-storage-1gb`. Enable **Grant plan groups** and
+`signal.provision-workspace` when access starts. The production mapping uses
+`research_application_users` and `suncoast-research-storage-1gb`. Only hosted
+sandbox billing runs this enrollment worker today.
+
+Enable the Cloud Identity API for the preview billing service account. Give the
+service account group-level access to manage the two preview memberships. Use
+the group-only service-account setup in Google's
+[Groups API documentation](https://docs.cloud.google.com/identity/docs/how-to/setup).
+Store its JSON credential under
+`secret/data/platform-billing-preview-google-group-service-account` as
+`value` through the existing synced secret store. Deploy after the Vault
+reader policy and credential are in place. Keycloak's membership reader keeps its
+read-only identity. Restart the billing deployment after the initial credential
+arrives if it was started earlier.
+
+The hosted preview offer requires the Google credential and an exact preview
+group mapping before starting checkout. On verified trial activation, billing
+creates the test workspace, confirms the 1 GB membership, and then confirms
+the preview access group. The subscriptions page reports the outcome. Use a
+fresh Research sign-in to pick up the updated membership.
+
+This worker adds memberships. Effective cancellation still cleans up the
+sandbox workspace. The shared 1 GB group requires cross-environment grant
+ownership before billing can remove a membership safely.

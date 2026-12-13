@@ -19,13 +19,13 @@ export function previewWorkspaceWorker({ store, origin, request = fetch, now = D
       if (!command) return;
       const provision = command.target === provisionHandler;
       if (provision && command.state !== "active") {
-        store.completeWorkspaceCommand(command, "skipped");
+        store.completeFulfillmentCommand(command, "skipped");
         return;
       }
       if (!/^google:[A-Za-z0-9_-]{1,128}$/.test(command.principal ?? "") ||
           (!provision && command.state !== "ended") ||
           (command.inputs && Object.keys(JSON.parse(command.inputs)).length)) {
-        store.completeWorkspaceCommand(command, "rejected");
+        store.completeFulfillmentCommand(command, "rejected");
         return;
       }
       const response = await request(new URL(`/v1/orders/${command.order_id}/workspace`, origin), {
@@ -36,7 +36,7 @@ export function previewWorkspaceWorker({ store, origin, request = fetch, now = D
         redirect: "error",
       });
       if ([400, 409].includes(response.status)) {
-        store.completeWorkspaceCommand(command, "rejected");
+        store.completeFulfillmentCommand(command, "rejected");
         return;
       }
       if (!response.ok) throw new Error("Preview workspace service unavailable.");
@@ -44,9 +44,9 @@ export function previewWorkspaceWorker({ store, origin, request = fetch, now = D
       if (provision ? !["ready", "closed"].includes(result) : result !== "cleaned") {
         throw new Error("Invalid preview workspace response.");
       }
-      store.completeWorkspaceCommand(command, result);
+      store.completeFulfillmentCommand(command, result);
     } catch {
-      if (command) store.deferWorkspaceCommand(command, now() + 30_000);
+      if (command) store.deferFulfillmentCommand(command, now() + 30_000);
       console.warn("Signal preview workspace action will be retried.");
     } finally {
       busy = false;

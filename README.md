@@ -94,3 +94,19 @@ configured inputs against the handler schema, and use the billing account and
 environment from the order. The command composite key is the idempotency key. A data cleanup handler also needs to verify
 current entitlement and record ownership before acting. Configuration does
 not provide executable code, a destination URL, or database credentials.
+
+### Execute Signal preview workspace actions
+
+Set the plan's **Access starts** application handler to
+`signal.provision-workspace`, and **Cancellation takes effect** to
+`signal.cleanup-workspace`. These two handlers accept no optional inputs, since
+the verified account and sandbox order determine the workspace. The worker
+uses the private mesh endpoint and retries temporary failures. The subscription
+screen identifies the disposable workspace and reports when database cleanup
+completes. Group grants and notifications remain simulated in billing preview.
+
+Deploy the Research handler and its Linkerd policy before enabling the billing
+worker. The billing deployment must use the dedicated preview service account
+and the private Research service origin specified in its preview manifests.
+Verify the authorized billing workload can reach the route and that unrelated
+workloads are denied before publishing the Signal signup offer.

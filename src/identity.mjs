@@ -85,7 +85,9 @@ export async function createIdentity({ sandbox, origin, settings }) {
       if (allowedEmails.size && !allowedEmails.has(claims.email.toLowerCase())) {
         throw new Error("This account is not configured for sandbox checkout.");
       }
-      save(res, { account: JSON.stringify([claims.iss, claims.sub]), email: claims.email }, lifetime);
+      const principal = typeof claims.suncoast_identity_id === "string" &&
+        /^google:[A-Za-z0-9_-]{1,128}$/.test(claims.suncoast_identity_id) ? claims.suncoast_identity_id : null;
+      save(res, { account: JSON.stringify([claims.iss, claims.sub]), email: claims.email, principal }, lifetime);
       return flow.after;
     },
     logout(req, res) {

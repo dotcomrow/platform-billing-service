@@ -14,7 +14,7 @@ export function openStore(file, mode = "demo") {
     CREATE TABLE IF NOT EXISTS orders (
       id TEXT PRIMARY KEY, account TEXT NOT NULL, email TEXT NOT NULL, app TEXT NOT NULL,
       plan TEXT NOT NULL, snapshot TEXT NOT NULL, state TEXT NOT NULL DEFAULT 'pending',
-      customer TEXT, checkout TEXT UNIQUE, subscription TEXT UNIQUE, confirmed INTEGER NOT NULL DEFAULT 0
+      customer TEXT, checkout TEXT UNIQUE, subscription TEXT UNIQUE, confirmed INTEGER NOT NULL DEFAULT 0, principal TEXT
     );
     CREATE UNIQUE INDEX IF NOT EXISTS one_open_order ON orders(account, app)
       WHERE state IN ('pending', 'active');
@@ -29,6 +29,7 @@ export function openStore(file, mode = "demo") {
     CREATE TABLE IF NOT EXISTS fulfillment_commands (
       order_id TEXT NOT NULL REFERENCES orders(id), event TEXT NOT NULL,
       action TEXT NOT NULL, target TEXT NOT NULL, inputs TEXT,
+      result TEXT, retry_at INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY (order_id, event, action, target)
     );
     CREATE TABLE IF NOT EXISTS subscription_terms (
@@ -53,9 +54,13 @@ export function openStore(file, mode = "demo") {
     if (!sql("PRAGMA table_info(subscription_terms)", "all").some(column => column.name === "trial_end")) {
       db.exec("ALTER TABLE subscription_terms ADD COLUMN trial_end INTEGER");
     }
-    if (!sql("PRAGMA table_info(fulfillment_commands)", "all").some(column => column.name === "inputs")) {
-      db.exec("ALTER TABLE fulfillment_commands ADD COLUMN inputs TEXT");
+    if (!sql("PRAGMA table_info(orders)", "all").some(column => column.name === "principal")) {
+      db.exec("ALTER TABLE orders ADD COLUMN principal TEXT");
     }
+    const commandColumns = new Set(sql("PRAGMA table_info(fulfillment_commands)", "all").map(column => column.name));
+    if (!commandColumns.has("inputs")) db.exec("ALTER TABLE fulfillment_commands ADD COLUMN inputs TEXT");
+    if (!commandColumns.has("result")) db.exec("ALTER TABLE fulfillment_commands ADD COLUMN result TEXT");
+    if (!commandColumns.has("retry_at")) db.exec("ALTER TABLE fulfillment_commands ADD COLUMN retry_at INTEGER NOT NULL DEFAULT 0");
     db.exec(`
       CREATE UNIQUE INDEX IF NOT EXISTS provider_checkout_id ON orders(provider, provider_checkout);
       CREATE UNIQUE INDEX IF NOT EXISTS provider_subscription_id ON orders(provider, provider_subscription);
@@ -93,18 +98,39 @@ export function openStore(file, mode = "demo") {
     groups: id => sql("SELECT group_key FROM memberships WHERE order_id = ? ORDER BY group_key", "all", id),
     messages: id => sql("SELECT kind, content FROM messages WHERE order_id = ? ORDER BY kind", "all", id),
     commands: id => sql(
-      "SELECT event, action, target, inputs FROM fulfillment_commands WHERE order_id = ? ORDER BY rowid",
+      "SELECT event, action, target, inputs, result FROM fulfillment_commands WHERE order_id = ? ORDER BY rowid",
       "all", id,
-    ).map(({ inputs, ...command }) => inputs === null ? command : { ...command, inputs: JSON.parse(inputs) }),
+    ).map(({ inputs, result, ...command }) => ({
+      ...command, ...(inputs === null ? {} : { inputs: JSON.parse(inputs) }), ...(result ? { result } : {}),
+    })),
+    pendingWorkspaceCommand: (now, provisionHandler, cleanupHandler) => sql(
+      `SELECT c.order_id, c.event, c.target, c.inputs, o.principal, o.state
+       FROM fulfillment_commands c JOIN orders o ON o.id = c.order_id
+       WHERE o.app = 'research' AND o.provider = 'stripe' AND o.confirmed = 1 AND c.action = 'run_app_handler'
+         AND c.result IS NULL AND c.retry_at <= ?
+         AND ((c.event = 'access_started' AND c.target = ?) OR (c.event = 'subscription_canceled' AND c.target = ?))
+       ORDER BY c.rowid LIMIT 1`,
+      "get", now, provisionHandler, cleanupHandler,
+    ),
+    completeWorkspaceCommand: (command, result) => sql(
+      `UPDATE fulfillment_commands SET result = ? WHERE order_id = ? AND event = ?
+       AND action = 'run_app_handler' AND target = ? AND result IS NULL`,
+      "run", result, command.order_id, command.event, command.target,
+    ),
+    deferWorkspaceCommand: (command, retryAt) => sql(
+      `UPDATE fulfillment_commands SET retry_at = ? WHERE order_id = ? AND event = ?
+       AND action = 'run_app_handler' AND target = ? AND result IS NULL`,
+      "run", retryAt, command.order_id, command.event, command.target,
+    ),
     terms: id => sql("SELECT period_end, cancel_at, trial_end FROM subscription_terms WHERE order_id = ?", "get", id),
     reserve(identity, app, plan, provider = defaultProvider) {
       const id = randomUUID();
       const rules = plan.fulfillmentRules === undefined ? undefined
         : validateFulfillmentRules(plan.fulfillmentRules, plan.groups);
       const snapshot = JSON.stringify({ ...plan, fulfillmentRules: rules, appName: app.name, appUrl: app.appUrl });
-      sql(`INSERT INTO orders (id, account, email, app, plan, snapshot, provider) VALUES (?,?,?,?,?,?,?)
+      sql(`INSERT INTO orders (id, account, email, app, plan, snapshot, provider, principal) VALUES (?,?,?,?,?,?,?,?)
         ON CONFLICT(account, app) WHERE state IN ('pending', 'active') DO NOTHING`,
-        "run", id, identity.account, identity.email, app.key, plan.key, snapshot, provider);
+        "run", id, identity.account, identity.email, app.key, plan.key, snapshot, provider, identity.principal ?? null);
       return open(identity.account, app.key);
     },
     setCustomer(id, customer) {

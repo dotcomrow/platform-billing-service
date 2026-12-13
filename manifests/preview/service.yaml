@@ -23,6 +23,12 @@ spec:
       port: 4311
       targetPort: http
 ---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: platform-billing-preview
+automountServiceAccountToken: false
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -41,6 +47,7 @@ spec:
       annotations:
         linkerd.io/inject: enabled
     spec:
+      serviceAccountName: platform-billing-preview
       securityContext:
         fsGroup: 1000
       imagePullSecrets:
@@ -61,6 +68,8 @@ spec:
               value: 0.0.0.0
             - name: BILLING_DB
               value: /var/lib/billing/billing.sqlite
+            - name: BILLING_SIGNAL_PREVIEW_WORKSPACE_ORIGIN
+              value: http://research-billing-preview.research.svc.cluster.local:8081
             - name: BILLING_DIRECTUS_URL
               value: http://directus-service.directus.svc.cluster.local:8055
             - name: BILLING_DIRECTUS_TOKEN_FILE

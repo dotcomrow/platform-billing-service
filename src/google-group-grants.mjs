@@ -1,9 +1,5 @@
-import { readFileSync } from "node:fs";
-import { JWT } from "google-auth-library";
 import { previewWorkspaceHandlers } from "./preview-workspace-worker.mjs";
 
-const domain = "suncoast.systems";
-const identityApi = "https://cloudidentity.googleapis.com/v1/";
 const storageGroup = "suncoast-research-storage-1gb";
 const accessGroupByChannel = Object.freeze({
   preview: "suncoast-research-preview-testers",
@@ -24,51 +20,25 @@ export function matchesSignalGroupRules(plan, channel) {
       !Object.keys(rule.inputs ?? {}).length));
 }
 
-export function googleGroupCredential(credentialFile) {
-  const key = JSON.parse(readFileSync(credentialFile, "utf8"));
-  if (key.type !== "service_account" || typeof key.client_email !== "string" ||
-      !key.client_email.endsWith(".iam.gserviceaccount.com") || typeof key.private_key !== "string") {
-    throw new Error("Configure a dedicated Google Groups service account.");
+export function signalMembershipClient(origin, request = fetch) {
+  if (origin !== "http://platform-google-groups.platform-google-groups.svc.cluster.local:8080") {
+    throw new Error("Configure the private platform Google Groups service.");
   }
-  return new JWT({
-    email: key.client_email,
-    key: key.private_key,
-    scopes: ["https://www.googleapis.com/auth/cloud-identity.groups"],
-  });
-}
-
-export function googleGroupClient(auth, request = fetch) {
-  async function call(path, params, payload) {
-    const url = new URL(`./${path}`, identityApi);
-    if (params) url.search = new URLSearchParams(params);
-    const { token } = await auth.getAccessToken();
-    if (!token) throw new Error("Google Groups credentials are unavailable.");
-    return request(url, {
-      method: payload ? "POST" : "GET",
-      headers: { Authorization: `Bearer ${token}`, ...(payload && { "Content-Type": "application/json" }) },
-      body: payload ? JSON.stringify(payload) : undefined,
+  async function call(action, body, expected) {
+    const response = await request(new URL(`/v1/signal/preview/${action}`, origin), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
       redirect: "error",
-      signal: AbortSignal.timeout(10000),
+      signal: AbortSignal.timeout(20_000),
     });
+    if (!response.ok || (await response.json()).result !== expected) {
+      throw new Error("The platform Google Groups service did not confirm the request.");
+    }
   }
-
-  return async function ensureMember(group, email) {
-    const lookup = await call("groups:lookup", { "groupKey.id": `${group}@${domain}` });
-    if (!lookup.ok) throw new Error("Google Groups lookup failed.");
-    const { name } = await lookup.json();
-    if (!/^groups\/[A-Za-z0-9_-]+$/.test(name)) throw new Error("Invalid Google group resource.");
-
-    const memberLookup = () => call(`${name}/memberships:lookup`, { "memberKey.id": email });
-    const existing = await memberLookup();
-    if (existing.ok) return;
-    if (existing.status !== 404) throw new Error("Google Groups membership lookup failed.");
-
-    const inserted = await call(`${name}/memberships`, undefined, {
-      preferredMemberKey: { id: email },
-      roles: [{ name: "MEMBER" }],
-    });
-    if (!inserted.ok && inserted.status !== 409) throw new Error("Google Groups membership creation failed.");
-    if (!(await memberLookup()).ok) throw new Error("Google Groups membership is awaiting confirmation.");
+  return {
+    checkBuyer: email => call("check", { email }, "ready"),
+    ensureMember: (group, email) => call("memberships", { group, email }, "verified"),
   };
 }
 

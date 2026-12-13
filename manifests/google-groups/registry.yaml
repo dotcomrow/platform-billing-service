@@ -1,0 +1,24 @@
+apiVersion: external-secrets.io/v1
+kind: ExternalSecret
+metadata:
+  name: platform-google-groups-registry
+spec:
+  refreshInterval: 1h
+  secretStoreRef:
+    kind: ClusterSecretStore
+    name: vault-store
+  target:
+    name: platform-google-groups-registry
+    creationPolicy: Owner
+    deletionPolicy: Retain
+    template:
+      engineVersion: v2
+      type: kubernetes.io/dockerconfigjson
+      data:
+        .dockerconfigjson: |
+          {{ dict "auths" (dict "ghcr.io" (dict "auth" (printf "%s:%s" .username .password | b64enc))) | toJson }}
+  data:
+    - secretKey: username
+      remoteRef: {key: platform-billing-preview-ghcr-username, property: value}
+    - secretKey: password
+      remoteRef: {key: platform-billing-preview-ghcr-token, property: value}

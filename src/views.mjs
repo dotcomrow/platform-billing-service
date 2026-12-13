@@ -1,4 +1,5 @@
 import { previewWorkspaceHandlers } from "./preview-workspace-worker.mjs";
+import { signalPreviewOnboardingKey } from "./preview-onboarding.mjs";
 export function escapeHtml(input) {
   return String(input).replace(/[&<>"']/g, character => ({
     "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
@@ -124,7 +125,11 @@ export function profilePage(store, context, { returned, cancel }) {
           `<h3>${message.kind === "receipt" ? "Receipt preview" : "Getting started"}</h3>
           <p>${e(message.content)}</p>`).join("")}</details>` : ""}
         ${commands.length ? `<details><summary>Fulfillment actions</summary><ul>${commands.map(command =>
-          `<li>${command.action === "queue_notification" ? "Simulated notification" : "Application handler"} · ${e(command.target)}${command.result ? ` · ${e(command.result)}` : ""}</li>`
+          command.action === "queue_notification" && command.target === signalPreviewOnboardingKey && plan.googleGroups === "preview"
+            ? `<li>Onboarding email · ${command.result === "accepted" ? "Accepted for delivery"
+              : command.result === "rejected" ? "Needs review"
+                : order.state === "ended" ? "Canceled" : "Pending"}</li>`
+            : `<li>${command.action === "queue_notification" ? "Simulated notification" : "Application handler"} · ${e(command.target)}${command.result ? ` · ${e(command.result)}` : ""}</li>`
         ).join("")}</ul></details>` : ""}</article>`;
     }).join("") || (cancel ? "<p>You have no active subscriptions to cancel.</p>"
       : `<p>Choose an application plan to start a subscription.</p><a class="button" href="${e(context.home)}">Browse plans</a>`)}

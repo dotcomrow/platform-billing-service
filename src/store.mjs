@@ -157,6 +157,25 @@ export function openStore(file, mode = "demo") {
     ).map(({ inputs, result, ...command }) => ({
       ...command, ...(inputs === null ? {} : { inputs: JSON.parse(inputs) }), ...(result ? { result } : {}),
     })),
+    pendingPreviewOnboarding: (now, notificationKey, provisionHandler, storageGroup, accessGroup) => sql(
+      `SELECT c.order_id, c.event, c.action, c.target, c.inputs, o.email, o.principal
+       FROM fulfillment_commands c JOIN orders o ON o.id = c.order_id
+       WHERE o.app = 'research' AND o.plan = 'storage-1gb' AND o.provider = 'stripe'
+         AND o.confirmed = 1 AND o.state = 'active' AND json_extract(o.snapshot, '$.googleGroups') = 'preview'
+         AND c.event = 'access_started' AND c.action = 'queue_notification' AND c.target = ?
+         AND c.result IS NULL AND c.retry_at <= ?
+         AND EXISTS (
+           SELECT 1 FROM fulfillment_commands workspace
+           WHERE workspace.order_id = c.order_id AND workspace.event = c.event
+             AND workspace.action = 'run_app_handler' AND workspace.target = ? AND workspace.result = 'ready'
+         )
+         AND 2 = (
+           SELECT count(*) FROM fulfillment_commands grants
+           WHERE grants.order_id = c.order_id AND grants.event = c.event AND grants.action = 'grant_group'
+             AND grants.target IN (?, ?) AND grants.result = 'verified'
+         )
+       ORDER BY c.rowid LIMIT 1`, "get", notificationKey, now, provisionHandler, storageGroup, accessGroup,
+    ),
     pendingWorkspaceCommand: (now, provisionHandler, cleanupHandler) => sql(
       `SELECT c.order_id, c.event, c.action, c.target, c.inputs, o.principal, o.state
        FROM fulfillment_commands c JOIN orders o ON o.id = c.order_id

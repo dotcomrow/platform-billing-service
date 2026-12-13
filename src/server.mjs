@@ -9,6 +9,7 @@ import { previewEmailReader } from "./preview-emails.mjs";
 import { billingProviders } from "./providers.mjs";
 import { openStore } from "./store.mjs";
 import { signalHandoff } from "./signal-handoff.mjs";
+import { previewOnboardingWorker } from "./preview-onboarding.mjs";
 import { previewWorkspaceHandlers, previewWorkspaceWorker } from "./preview-workspace-worker.mjs";
 import { cancellationPage, catalogPage, demoCheckout, layout, profilePage } from "./views.mjs";
 
@@ -63,6 +64,12 @@ if (membership) {
     channel: "preview", readPreviewEmails,
   });
   setInterval(() => void runGroupGrants(), 4000).unref();
+}
+const onboardingOrigin = settings.BILLING_SIGNAL_PREVIEW_ONBOARDING_ORIGIN;
+if (onboardingOrigin) {
+  if (!hostedPreview) throw new Error("Signal onboarding requires hosted sandbox billing.");
+  const runOnboarding = previewOnboardingWorker({ store, origin: onboardingOrigin, readPreviewEmails });
+  setInterval(() => void runOnboarding(), 4000).unref();
 }
 const portalConfiguration = settings.STRIPE_PORTAL_CONFIGURATION_ID;
 if (portalConfiguration && !/^bpc_[A-Za-z0-9]+$/.test(portalConfiguration)) {

@@ -59,7 +59,8 @@ if (membership) {
   const allowedEmails = new Set((settings.BILLING_PREVIEW_TEST_EMAILS ?? "").split(",")
     .map(email => email.trim().toLowerCase()).filter(Boolean));
   const runGroupGrants = googleGroupGrantWorker({
-    store, ensureMember: membership.ensureMember, channel: "preview", allowedEmails,
+    store, ensureMember: membership.ensureMember, removeOwnedMember: membership.removeOwnedMember,
+    channel: "preview", allowedEmails,
   });
   setInterval(() => void runGroupGrants(), 4000).unref();
 }

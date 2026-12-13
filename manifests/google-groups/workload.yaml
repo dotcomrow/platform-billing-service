@@ -43,7 +43,9 @@ spec:
         vault.hashicorp.com/agent-inject: "true"
         vault.hashicorp.com/role: platform-google-groups
         vault.hashicorp.com/agent-inject-containers: membership
-        vault.hashicorp.com/agent-run-as-same-user: "true"
+        # Linkerd can be injected before Vault. Match the membership container explicitly.
+        vault.hashicorp.com/agent-run-as-user: "1000"
+        vault.hashicorp.com/agent-run-as-group: "1000"
         vault.hashicorp.com/agent-service-account-token-volume-name: vault-login
         vault.hashicorp.com/agent-inject-secret-google-groups.json: secret/data/platform-google-groups-service-account
         vault.hashicorp.com/agent-inject-template-google-groups.json: |

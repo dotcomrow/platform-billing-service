@@ -76,6 +76,8 @@ spec:
               value: http://directus-service.directus.svc.cluster.local:8055
             - name: BILLING_DIRECTUS_TOKEN_FILE
               value: /run/billing-directus/token
+            - name: BILLING_PREVIEW_TEST_EMAILS_FILE
+              value: /run/billing-preview-auth/test-emails
             - name: OIDC_ISSUER
               value: https://auth.suncoast.systems/realms/external
             - name: OIDC_CLIENT_ID
@@ -125,7 +127,16 @@ spec:
             - name: directus-token
               mountPath: /run/billing-directus
               readOnly: true
+            - name: preview-test-emails
+              mountPath: /run/billing-preview-auth
+              readOnly: true
       volumes:
+        - name: preview-test-emails
+          secret:
+            secretName: platform-billing-preview-runtime
+            items:
+              - key: BILLING_PREVIEW_TEST_EMAILS
+                path: test-emails
         - name: directus-token
           secret:
             secretName: platform-billing-preview-runtime

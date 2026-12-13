@@ -48,9 +48,9 @@ export function signalMembershipClient(origin, request = fetch) {
   };
 }
 
-export function googleGroupGrantWorker({ store, ensureMember, removeOwnedMember, channel, allowedEmails, now = Date.now }) {
+export function googleGroupGrantWorker({ store, ensureMember, removeOwnedMember, channel, readPreviewEmails, now = Date.now }) {
   const [storage, access] = signalGroups(channel);
-  if (!storage || !access || !allowedEmails.size) throw new Error("Configure a scoped Google Groups worker.");
+  if (!storage || !access || typeof readPreviewEmails !== "function") throw new Error("Configure a scoped Google Groups worker.");
   let busy = false;
   return async function run() {
     if (busy) return;
@@ -61,6 +61,7 @@ export function googleGroupGrantWorker({ store, ensureMember, removeOwnedMember,
         store.pendingGoogleGroupGrant(now(), channel, storage, access, previewWorkspaceHandlers.provision);
       if (!command) return;
       const email = command.email.trim().toLowerCase();
+      const allowedEmails = await readPreviewEmails();
       if (!allowedEmails.has(email) || !/^google:[A-Za-z0-9_-]{1,128}$/.test(command.principal ?? "")) {
         store.completeFulfillmentCommand(command, "rejected");
         return;

@@ -104,7 +104,7 @@ test("a signed sandbox checkout creates the workspace before granting storage an
   let now = 0;
   const run = googleGroupGrantWorker({
     store, ensureMember: membership.ensureMember, removeOwnedMember: membership.removeOwnedMember, channel: "preview",
-    allowedEmails: new Set([email]), now: () => now,
+    readPreviewEmails: async () => new Set([email]), now: () => now,
   });
   const workspaceActions = [];
   const provision = previewWorkspaceWorker({
@@ -244,7 +244,7 @@ test("legacy and interrupted grants require review instead of unproven membershi
 
   store.applySubscription(order.id, "sub_legacy", false, false, { canceled: true });
   const run = googleGroupGrantWorker({
-    store, channel: "preview", allowedEmails: new Set([email]),
+    store, channel: "preview", readPreviewEmails: async () => new Set([email]),
     ensureMember: () => assert.fail("Canceled subscriptions cannot grant access"),
     removeOwnedMember: () => assert.fail("Membership ownership was not recorded"),
   });

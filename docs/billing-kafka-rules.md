@@ -25,7 +25,7 @@ HTTP remains at browser-facing ingress and external provider boundaries such as 
 
 Use the shared platform GraphQL WebSocket for every Billing event delivered to an open page after its initial load. This includes checkout progress, eligibility decisions, portal readiness, entitlement changes, cancellation progress, and completion or failure. The async response writer persists authorized results so the page can subscribe using its existing request ID or authorized subscription scope.
 
-Use the initial render for the starting state and the existing action interfaces to submit user commands. Use the shared subscription for subsequent completion and unsolicited changes. Shell-hosted views subscribe through the shell API. Standalone Billing views integrate with the same shared platform transport for their origin and authorization scope. On reconnect, recover authoritative status and deduplicate events via the shared transport and persisted operation state.
+Use the initial render for the starting state. After load, send Billing data requests and user commands through the shared GraphQL WebSocket and its existing action contract. Deliver command results and unsolicited changes through shared subscriptions. Shell-hosted views use the shell GraphQL and durable-operation APIs. Standalone Billing views integrate with the same shared platform transport for their origin and authorization scope. On reconnect, recover authoritative status and deduplicate events via the shared transport and persisted operation state.
 
 ## Configuration and authoring
 

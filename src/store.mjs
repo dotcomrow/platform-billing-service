@@ -176,6 +176,25 @@ export function openStore(file, mode = "demo") {
          )
        ORDER BY c.rowid LIMIT 1`, "get", notificationKey, now, provisionHandler, storageGroup, accessGroup,
     ),
+    pendingPreviewCancellationEmail: (now, notificationKey, cleanupHandler, storageGroup, accessGroup) => sql(
+      `SELECT c.order_id, c.event, c.action, c.target, c.inputs, o.email, o.principal
+       FROM fulfillment_commands c JOIN orders o ON o.id = c.order_id
+       WHERE o.app = 'research' AND o.plan = 'storage-1gb' AND o.provider = 'stripe'
+         AND o.confirmed = 1 AND o.state = 'ended' AND json_extract(o.snapshot, '$.googleGroups') = 'preview'
+         AND c.event = 'subscription_canceled' AND c.action = 'queue_notification' AND c.target = ?
+         AND c.result IS NULL AND c.retry_at <= ?
+         AND EXISTS (
+           SELECT 1 FROM fulfillment_commands workspace
+           WHERE workspace.order_id = c.order_id AND workspace.event = c.event
+             AND workspace.action = 'run_app_handler' AND workspace.target = ? AND workspace.result = 'cleaned'
+         )
+         AND 2 = (
+           SELECT count(*) FROM fulfillment_commands revocations
+           WHERE revocations.order_id = c.order_id AND revocations.event = c.event AND revocations.action = 'revoke_group'
+             AND revocations.target IN (?, ?) AND revocations.result IN ('revoked', 'preserved')
+         )
+       ORDER BY c.rowid LIMIT 1`, "get", notificationKey, now, cleanupHandler, storageGroup, accessGroup,
+    ),
     pendingWorkspaceCommand: (now, provisionHandler, cleanupHandler) => sql(
       `SELECT c.order_id, c.event, c.action, c.target, c.inputs, o.principal, o.state
        FROM fulfillment_commands c JOIN orders o ON o.id = c.order_id

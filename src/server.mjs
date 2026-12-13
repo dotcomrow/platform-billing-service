@@ -250,7 +250,8 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
       return redirect(response, home);
     }
     if (handoff && method === "GET") {
-      if (path === "/signup/research" || path === "/checkout/research/storage-1gb") {
+      if (path === "/checkout/research/storage-1gb" ||
+          (path === "/signup/research" && url.searchParams.get("start") === "1")) {
         return redirect(response, await identity.begin(request, response, { action: "checkout" }));
       }
       if (path === "/transactions/research/manage" || path === "/transactions/research/cancel") {
@@ -261,7 +262,7 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
         const returned = url.searchParams.get("return");
         return redirect(response, handoff.transactions(["checkout", "portal"].includes(returned) ? returned : undefined));
       }
-      if (path === "/apps/research") return redirect(response, handoff.productUrl);
+      if (path === "/signup/research" || path === "/apps/research") return redirect(response, handoff.productUrl);
     }
     if (method === "POST" && path === "/auth/logout") {
       identity.logout(request, response);

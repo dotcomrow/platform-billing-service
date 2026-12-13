@@ -90,6 +90,10 @@ export function openStore(file, mode = "demo") {
 
   return {
     get, open,
+    latestEndedOrder: (account, app) => sql(
+      `${orders} WHERE account = ? AND app = ? AND state = 'ended' AND customer IS NOT NULL ORDER BY rowid DESC LIMIT 1`,
+      "get", account, app,
+    ),
     pendingGoogleGroupGrant: (now, channel, storage, access, previewWorkspaceHandler) => sql(
       `SELECT c.order_id, c.event, c.action, c.target, o.email, o.principal
        FROM fulfillment_commands c JOIN orders o ON o.id = c.order_id

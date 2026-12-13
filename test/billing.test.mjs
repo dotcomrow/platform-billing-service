@@ -11,11 +11,28 @@ import { directusCatalog } from "../src/directus-catalog.mjs";
 import { createIdentity } from "../src/identity.mjs";
 import { billingProviders } from "../src/providers.mjs";
 import { openStore } from "../src/store.mjs";
+import { signalHandoff } from "../src/signal-handoff.mjs";
 
 const orderOwner = { account: "reviewer", email: "researcher@example.test" };
 const app = readCatalog().get("research");
 const plan = { ...app.plans.get("storage-1gb"), stripePrice: "price_research" };
 const settings = { key: "sk_test_fixture", secret: "whsec_fixture", origin: "http://127.0.0.1:4311" };
+const signalProduct = "https://www-preview.suncoast.systems/products/signal";
+const accountConsole = new URL("https://auth.suncoast.systems/realms/external/account/");
+
+test("Signal preview handoff only accepts the configured product and account console", () => {
+  const handoff = signalHandoff(signalProduct, accountConsole);
+  assert.equal(handoff.providerReturns.cancel, signalProduct);
+  for (const status of ["checkout", "portal"]) {
+    const destination = new URL(handoff.providerReturns[status === "checkout" ? "success" : "portal"]);
+    assert.equal(destination.origin + destination.pathname, accountConsole.href);
+    assert.equal(destination.hash, "#suncoast-transactions");
+    assert.equal(destination.searchParams.get("billing_return"), status);
+    assert.equal(destination.searchParams.get("referrer_uri"), "https://research-preview.suncoast.systems/");
+  }
+  assert.throws(() => signalHandoff(signalProduct.replace("www-preview", "www"), accountConsole));
+  assert.throws(() => signalHandoff(signalProduct, new URL("https://bad.example/")));
+});
 
 test("an account has one pending subscription per app and both Research groups on activation", () => {
   const store = openStore(":memory:");
@@ -258,11 +275,14 @@ test("sandbox fulfillment checks the authoritative checkout and closes access af
       } },
     },
   };
-  const payment = stripeSandbox({ ...settings, store, getPortalConfiguration: () => "bpc_fixture" }, client);
+  const { providerReturns: signalReturns } = signalHandoff(signalProduct, accountConsole);
+  const payment = stripeSandbox({ ...settings, store, getPortalConfiguration: () => "bpc_fixture", signalReturns }, client);
   await assert.rejects(payment.checkout({ ...order, provider: "square" }), /different payment provider/);
   assert.equal(await payment.checkout(order), checkout.url);
   assert.deepEqual(checkoutInput.line_items, [{ price: plan.stripePrice, quantity: 1 }]);
   assert.equal(checkoutInput.customer, checkout.customer);
+  assert.equal(checkoutInput.success_url, signalReturns.success);
+  assert.equal(checkoutInput.cancel_url, signalReturns.cancel);
   const event = { type: "checkout.session.completed", data: {
     object: { id: checkout.id, metadata: { suncoast_order: order.id } },
   } };
@@ -282,6 +302,8 @@ test("sandbox fulfillment checks the authoritative checkout and closes access af
   assert.equal(portalInput.flow_data.subscription_cancel.subscription, checkout.subscription);
   assert.equal(portalInput.customer, checkout.customer);
   assert.equal(portalInput.configuration, "bpc_fixture");
+  assert.equal(portalInput.return_url, signalReturns.portal);
+  assert.equal(portalInput.flow_data.after_completion.redirect.return_url, signalReturns.portal);
   portalConfig.features.subscription_cancel.mode = "immediately";
   await assert.rejects(payment.portal(store.get(order.id), true), /does not match the billing policy/);
   subscription.cancel_at_period_end = true;
@@ -291,6 +313,8 @@ test("sandbox fulfillment checks the authoritative checkout and closes access af
   subscription.status = "canceled";
   await payment.handleEvent({ type: "customer.subscription.deleted", data: { object: { id: checkout.subscription } } });
   assert.equal(store.get(order.id).state, "ended");
+  assert.equal(store.latestEndedOrder(orderOwner.account, app.key).id, order.id);
+  assert.equal(store.latestEndedOrder("another-account", app.key), undefined);
   assert.equal(store.groups(order.id).length, 0);
 });
 

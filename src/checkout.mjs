@@ -11,7 +11,7 @@ const subscriptionEvents = new Set([
 const entitledStatuses = new Set(["active", "past_due"]);
 const endedStatuses = new Set(["canceled", "unpaid", "incomplete_expired", "paused"]);
 
-export function stripeSandbox({ key, secret, origin, store, getPortalConfiguration, signalReturns }, client) {
+export function stripeSandbox({ key, secret, origin, store, getPortalConfiguration, signalProductUrl }, client) {
   if (!/^(sk|rk)_test_/.test(key ?? "") || !/^whsec_/.test(secret ?? "")) {
     throw new Error("Stripe test credentials and a webhook signing secret are required.");
   }
@@ -47,7 +47,7 @@ export function stripeSandbox({ key, secret, origin, store, getPortalConfigurati
       customer = created.id;
       store.setCustomer(order.id, customer);
     }
-    const returns = order.app === "research" ? signalReturns : undefined;
+    const productUrl = order.app === "research" ? signalProductUrl : undefined;
     const session = await stripe.checkout.sessions.create({
       customer,
       mode: "subscription",
@@ -59,8 +59,8 @@ export function stripeSandbox({ key, secret, origin, store, getPortalConfigurati
       line_items: [{ price: offerFor(plan, provider), quantity: 1 }],
       client_reference_id: order.id,
       metadata: { suncoast_order: order.id },
-      success_url: returns?.success ?? `${origin}/profile?return=checkout`,
-      cancel_url: returns?.cancel ?? `${origin}/signup/${order.app}`,
+      success_url: `${origin}/profile?return=checkout`,
+      cancel_url: productUrl ?? `${origin}/signup/${order.app}`,
     }, { idempotencyKey: `suncoast-billing-checkout-${order.id}` });
     if (session.livemode || !session.url) throw new Error("Sandbox Checkout did not return a payment URL.");
     store.setCheckout(order.id, session.id);
@@ -84,8 +84,7 @@ export function stripeSandbox({ key, secret, origin, store, getPortalConfigurati
 
   async function portal(order, cancel = false) {
     assertProvider(order);
-    const returns = order.app === "research" ? signalReturns : undefined;
-    const returnUrl = returns?.portal ?? `${origin}/profile?return=portal`;
+    const returnUrl = `${origin}/profile?return=portal`;
     const configuration = await validPortalConfiguration();
     const session = await stripe.billingPortal.sessions.create({
       customer: order.customer, return_url: returnUrl,

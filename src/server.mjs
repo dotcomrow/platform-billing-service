@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { createReadStream, existsSync } from "node:fs";
-import { readCatalog } from "./catalog.mjs";
+import { readCatalog, validAppKey } from "./catalog.mjs";
 import { directusCatalog } from "./directus-catalog.mjs";
 import { stripeSandbox } from "./checkout.mjs";
 import { googleGroupGrantWorker, matchesSignalGroupRules, signalMembershipClient } from "./google-group-grants.mjs";
@@ -239,6 +239,12 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
       const asset = await cms.asset(path.split("/").at(-1));
       if (!asset) return response.writeHead(404).end();
       return response.writeHead(200, { "Content-Type": asset.type }).end(asset.content);
+    }
+    const launchKey = method === "GET" && path.match(/^\/launch\/([^/]+)$/)?.[1];
+    if (validAppKey(launchKey)) {
+      const launchUrl = await cms?.launchUrl(launchKey);
+      if (launchUrl) return redirect(response, launchUrl);
+      return problem("Application unavailable", "Return to the product page and try again.", 404);
     }
     const person = await identity.current(request);
     context.person = person;

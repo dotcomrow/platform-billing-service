@@ -1,5 +1,5 @@
 import { readFile } from "node:fs/promises";
-import { parseCatalog } from "./catalog.mjs";
+import { parseCatalog, validAppKey } from "./catalog.mjs";
 
 const imageIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const imageTypes = new Set(["image/jpeg", "image/png", "image/webp", "image/avif", "image/gif"]);
@@ -40,12 +40,28 @@ export function directusCatalog({ baseUrl, token, tokenFile, sandbox, channel = 
     });
     const { data } = await response.json();
     const records = data.filter(row => isPublishedHere(row) && (!slug || row.slug === slug));
+    const appUrls = new Map();
+    const keys = records.map(row => row.slug).filter(validAppKey);
+    const urlField = channel === "preview" ? "preview_url" : "production_url";
+    if (keys.length) {
+      const deployments = await read("/items/platform_apps", {
+        fields: "app_key," + urlField, "filter[app_key][_in]": keys.join(","),
+        limit: String(keys.length), _: Date.now().toString(),
+      });
+      const { data: apps } = await deployments.json();
+      for (const app of apps) {
+        if (!keys.includes(app.app_key) || !app[urlField]) continue;
+        if (appUrls.has(app.app_key)) throw new Error("Multiple deployments matched a billing app key.");
+        appUrls.set(app.app_key, app[urlField]);
+      }
+    }
     return parseCatalog(records.map(row => {
       if (!imageIdPattern.test(row.image_id)) throw new Error("The billing page needs a managed Directus image.");
       return {
         key: row.slug, name: row.name, description: row.description,
         image: imagePath(row.image_id), imageAlt: row.image_alt,
-        appUrl: row.app_url, groups: row.required_groups, plans: row.plans,
+        appUrl: appUrls.get(row.slug) ?? row.app_url, managedAppUrl: appUrls.has(row.slug),
+        groups: row.required_groups, plans: row.plans,
       };
     }), { sandbox });
   }

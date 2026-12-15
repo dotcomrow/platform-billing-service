@@ -8,7 +8,7 @@ import { createIdentity } from "./identity.mjs";
 import { previewEmailReader } from "./preview-emails.mjs";
 import { billingProviders } from "./providers.mjs";
 import { openStore } from "./store.mjs";
-import { signalHandoff } from "./signal-handoff.mjs";
+import { signalHandoff, signalPreviewUrl } from "./signal-handoff.mjs";
 import { previewNotificationWorker } from "./preview-notifications.mjs";
 import { previewWorkspaceHandlers, previewWorkspaceWorker } from "./preview-workspace-worker.mjs";
 import { cancellationPage, catalogPage, demoCheckout, layout, profilePage } from "./views.mjs";
@@ -55,6 +55,7 @@ if (accountUrl && (accountUrl.protocol !== "https:" || accountUrl.username || ac
 }
 const handoff = hostedPreview && settings.BILLING_SIGNAL_PRODUCT_URL
   ? signalHandoff(settings.BILLING_SIGNAL_PRODUCT_URL, accountUrl) : null;
+const getCatalog = slug => cms ? cms.catalog(slug) : localCatalog;
 const home = handoff?.productUrl ?? (localCatalog?.size ? `/signup/${localCatalog.keys().next().value}` : "/");
 const groupOrigin = settings.BILLING_GOOGLE_GROUPS_ORIGIN;
 const membership = hostedPreview && groupOrigin ? signalMembershipClient(groupOrigin) : null;
@@ -81,7 +82,7 @@ if (sandbox && (checkoutProvider === "stripe" || settings.STRIPE_SECRET_KEY || s
   adapters.push(stripeSandbox({
     key: settings.STRIPE_SECRET_KEY, secret: settings.STRIPE_WEBHOOK_SECRET, origin, store,
     getPortalConfiguration: cms ? () => cms.portalConfiguration(origin) : () => portalConfiguration,
-    signalReturns: handoff?.providerReturns,
+    signalProductUrl: handoff?.productUrl,
   }));
 }
 const providers = sandbox ? billingProviders(adapters, checkoutProvider, store) : null;
@@ -144,6 +145,18 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
     layout(heading, `<section class="panel"><h1>${heading}</h1><p>${explanation}</p>
     <a href="${home}">Return to plans</a></section>`, context), status);
 
+  async function signalTransactions(status) {
+    let appUrl;
+    try {
+      const app = (await getCatalog("research")).get("research");
+      appUrl = app?.appUrl;
+    } catch (error) {
+      // Keep Transactions reachable during a catalog outage.
+      console.error("Could not load the current Signal return URL.", error.message);
+    }
+    return handoff.transactions(status, appUrl);
+  }
+
   async function startCheckout(buyer, app, plan, planKey) {
     const signalSignup = hostedPreview && app.key === "research";
     if (signalSignup && (!membership || !workspaceOrigin || !buyer.principal || !plan ||
@@ -156,7 +169,7 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
       const requiresWorkspace = sandbox && app.key === "research" && plan.fulfillmentRules?.some(rule =>
         rule.action === "run_app_handler" && Object.values(previewWorkspaceHandlers).includes(rule.target));
       if (requiresWorkspace && (!workspaceOrigin || !buyer.principal ||
-          new URL(app.appUrl).origin !== "https://research-preview.suncoast.systems")) {
+          !app.managedAppUrl || !signalPreviewUrl(app.appUrl))) {
         return problem("Test workspace unavailable", "Sign in again or try after the preview workspace service is enabled.", 503);
       }
       if (providers && !providers.available(plan)) {
@@ -165,7 +178,7 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
       const checkoutPlan = signalSignup ? { ...plan, googleGroups: "preview" } : plan;
       order = store.reserve(buyer, app, checkoutPlan, providers?.checkout.id);
     }
-    if (order.state !== "pending" || order.plan !== planKey) return redirect(response, handoff?.transactions() ?? "/profile");
+    if (order.state !== "pending" || order.plan !== planKey) return redirect(response, handoff ? await signalTransactions() : "/profile");
     if (signalSignup && JSON.parse(order.snapshot).googleGroups !== "preview") {
       return problem("Previous checkout pending", "The earlier sandbox checkout must expire before starting this enrollment test.", 409);
     }
@@ -187,10 +200,10 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
     const order = active?.state === "active" ? active
       : cancel ? null : store.latestEndedOrder(buyer.account, "research");
     if (!order?.customer || (cancel && !order.subscription)) {
-      return redirect(response, handoff.transactions("no-subscription"));
+      return redirect(response, await signalTransactions("no-subscription"));
     }
     if (cancel && store.terms(order.id)?.cancel_at) {
-      return redirect(response, handoff.transactions("cancellation-pending"));
+      return redirect(response, await signalTransactions("cancellation-pending"));
     }
     const provider = providers.forOrder(order);
     const destination = cancel ? await provider.cancel(order) : await provider.portal(order);
@@ -249,7 +262,7 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
       if (typeof after === "string") return redirect(response, after);
       if (!handoff) return redirect(response, home);
       if (after.action === "checkout") {
-        const catalog = cms ? await cms.catalog("research") : localCatalog;
+        const catalog = await getCatalog("research");
         const app = catalog.get("research");
         if (!app) return redirect(response, handoff.productUrl);
         return await startCheckout(buyer, app, app.plans.get("storage-1gb"), "storage-1gb");
@@ -270,7 +283,7 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
       }
       if (path === "/profile" || /^\/profile\/subscriptions\/[^/]+\/cancel$/.test(path)) {
         const returned = url.searchParams.get("return");
-        return redirect(response, handoff.transactions(["checkout", "portal"].includes(returned) ? returned : undefined));
+        return redirect(response, await signalTransactions(["checkout", "portal"].includes(returned) ? returned : undefined));
       }
       if (path === "/signup/research" || path === "/apps/research") return redirect(response, handoff.productUrl);
     }
@@ -279,7 +292,7 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
       return redirect(response, home);
     }
     if (handoff && method === "POST" && path.startsWith("/profile/")) {
-      return redirect(response, handoff.transactions());
+      return redirect(response, await signalTransactions());
     }
     if (method === "GET" && path === "/profile") {
       const cancel = url.searchParams.get("view") === "cancel";
@@ -293,7 +306,7 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
 
     const parts = path.split("/");
     if ((parts[1] === "apps" || parts[1] === "signup") && /^[a-z][a-z0-9-]{0,62}$/.test(parts[2] ?? "")) {
-      const catalog = cms ? await cms.catalog(parts[2]) : localCatalog;
+      const catalog = await getCatalog(parts[2]);
       const app = catalog.get(parts[2]);
       if (app && method === "GET" && parts.length === 3) {
         const order = person?.account ? store.open(person.account, app.key) : null;

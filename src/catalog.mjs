@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { validateFulfillmentRules } from "./fulfillment.mjs";
 
 const keyFormat = /^[a-z][a-z0-9-]{0,62}$/;
+export const validAppKey = key => typeof key === "string" && keyFormat.test(key);
 const groupFormat = /^[a-z0-9][a-z0-9_.@-]{0,253}$/i;
 const defaultCatalog = new URL("../catalog.example.json", import.meta.url);
 
@@ -34,7 +35,7 @@ export function parseCatalog(apps, { sandbox = false } = {}) {
   if (!Array.isArray(apps)) throw new Error("Invalid billing catalog.");
   const catalog = new Map();
   for (const app of apps) {
-    if (!keyFormat.test(app.key) || catalog.has(app.key) ||
+    if (!validAppKey(app.key) || catalog.has(app.key) ||
         ![app.name, app.description, app.imageAlt].every(hasText) ||
         !validUrl(app.image, true) || !validUrl(app.appUrl) || !validGroups(app.groups) ||
         !Array.isArray(app.plans) || !app.plans.length) {

@@ -22,14 +22,17 @@ const accountConsole = new URL("https://auth.suncoast.systems/realms/external/ac
 
 test("Signal preview handoff only accepts the configured product and account console", () => {
   const handoff = signalHandoff(signalProduct, accountConsole);
-  assert.equal(handoff.providerReturns.cancel, signalProduct);
+  assert.equal(handoff.productUrl, signalProduct);
+  const appUrl = "https://signal-preview.suncoast.systems/";
   for (const status of ["checkout", "portal"]) {
-    const destination = new URL(handoff.providerReturns[status === "checkout" ? "success" : "portal"]);
+    const destination = new URL(handoff.transactions(status, appUrl));
     assert.equal(destination.origin + destination.pathname, accountConsole.href);
     assert.equal(destination.hash, "#suncoast-transactions");
     assert.equal(destination.searchParams.get("billing_return"), status);
-    assert.equal(destination.searchParams.get("referrer_uri"), "https://research-preview.suncoast.systems/");
+    assert.equal(destination.searchParams.get("referrer_uri"), appUrl);
   }
+  assert.equal(new URL(handoff.transactions("checkout", "https://signal-preview.suncoast.systems.invalid/")).searchParams.has("referrer_uri"), false);
+  assert.equal(new URL(handoff.transactions("portal")).searchParams.has("referrer_uri"), false);
   assert.throws(() => signalHandoff(signalProduct.replace("www-preview", "www"), accountConsole));
   assert.throws(() => signalHandoff(signalProduct, new URL("https://bad.example/")));
 });
@@ -151,6 +154,11 @@ test("Directus only serves published signup data and images for the selected rel
   const paths = [];
   const cms = directusCatalog({ baseUrl: "https://cms.example.test", token: "fixture", sandbox: true }, async url => {
     paths.push(url.pathname);
+    if (url.pathname === "/items/platform_apps") {
+      assert.equal(url.searchParams.get("fields"), "app_key,preview_url");
+      assert.equal(url.searchParams.get("filter[app_key][_in]"), "research");
+      return Response.json({ data: [{ app_key: "research", preview_url: "https://signal-preview.suncoast.systems/" }] });
+    }
     if (url.pathname === "/items/cms_billing_settings/preview") {
       return Response.json({ data: { id: "preview", billing_origin: "https://billing-preview.suncoast.systems", stripe_portal_configuration_id: "bpc_fixture" } });
     }
@@ -161,6 +169,8 @@ test("Directus only serves published signup data and images for the selected rel
   });
   const published = await cms.catalog();
   assert.deepEqual([...published.keys()], ["research"]);
+  assert.equal(published.get("research").appUrl, "https://signal-preview.suncoast.systems/");
+  assert.equal(published.get("research").managedAppUrl, true);
   const publishedPlan = published.get("research").plans.get(plan.key);
   assert.equal(offerFor(publishedPlan, "stripe"), plan.stripePrice);
   assert.equal(offerFor(publishedPlan, "square"), "plan_research");
@@ -170,6 +180,24 @@ test("Directus only serves published signup data and images for the selected rel
   assert.equal(paths.filter(path => path.startsWith("/assets/")).length, 1);
   assert.equal(await cms.portalConfiguration("https://billing-preview.suncoast.systems"), "bpc_fixture");
   await assert.rejects(cms.portalConfiguration("https://other.suncoast.systems"));
+});
+
+test("a production catalog reads only the production application URL", async () => {
+  const production = directusCatalog({
+    baseUrl: "https://cms.example.test", token: "fixture", channel: "prod",
+  }, async url => {
+    if (url.pathname === "/items/platform_apps") {
+      assert.equal(url.searchParams.get("fields"), "app_key,production_url");
+      return Response.json({ data: [{ app_key: "research", production_url: "https://signal.suncoast.systems/" }] });
+    }
+    assert.equal(url.searchParams.get("filter[release_channel][_eq]"), "prod");
+    return Response.json({ data: [{
+      slug: "research", status: "published", release_channel: "prod", name: app.name, description: app.description,
+      image_id: "00000000-0000-0000-0000-000000000110", image_alt: app.imageAlt,
+      app_url: app.appUrl, required_groups: app.groups, plans: [plan],
+    }] });
+  });
+  assert.equal((await production.catalog("research")).get("research").appUrl, "https://signal.suncoast.systems/");
 });
 
 test("production settings have an independent record and sandbox cannot use it", async () => {
@@ -275,14 +303,15 @@ test("sandbox fulfillment checks the authoritative checkout and closes access af
       } },
     },
   };
-  const { providerReturns: signalReturns } = signalHandoff(signalProduct, accountConsole);
-  const payment = stripeSandbox({ ...settings, store, getPortalConfiguration: () => "bpc_fixture", signalReturns }, client);
+  const payment = stripeSandbox({
+    ...settings, store, getPortalConfiguration: () => "bpc_fixture", signalProductUrl: signalProduct,
+  }, client);
   await assert.rejects(payment.checkout({ ...order, provider: "square" }), /different payment provider/);
   assert.equal(await payment.checkout(order), checkout.url);
   assert.deepEqual(checkoutInput.line_items, [{ price: plan.stripePrice, quantity: 1 }]);
   assert.equal(checkoutInput.customer, checkout.customer);
-  assert.equal(checkoutInput.success_url, signalReturns.success);
-  assert.equal(checkoutInput.cancel_url, signalReturns.cancel);
+  assert.equal(checkoutInput.success_url, settings.origin + "/profile?return=checkout");
+  assert.equal(checkoutInput.cancel_url, signalProduct);
   const event = { type: "checkout.session.completed", data: {
     object: { id: checkout.id, metadata: { suncoast_order: order.id } },
   } };
@@ -302,8 +331,8 @@ test("sandbox fulfillment checks the authoritative checkout and closes access af
   assert.equal(portalInput.flow_data.subscription_cancel.subscription, checkout.subscription);
   assert.equal(portalInput.customer, checkout.customer);
   assert.equal(portalInput.configuration, "bpc_fixture");
-  assert.equal(portalInput.return_url, signalReturns.portal);
-  assert.equal(portalInput.flow_data.after_completion.redirect.return_url, signalReturns.portal);
+  assert.equal(portalInput.return_url, settings.origin + "/profile?return=portal");
+  assert.equal(portalInput.flow_data.after_completion.redirect.return_url, portalInput.return_url);
   portalConfig.features.subscription_cancel.mode = "immediately";
   await assert.rejects(payment.portal(store.get(order.id), true), /does not match the billing policy/);
   subscription.cancel_at_period_end = true;

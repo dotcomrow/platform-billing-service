@@ -97,5 +97,11 @@ export function directusCatalog({ baseUrl, token, tokenFile, sandbox, channel = 
     }
     return { type, content: Buffer.concat(chunks) };
   }
-  return { catalog, portalConfiguration, asset };
+  async function launchUrl(key) {
+    if (!validAppKey(key)) return undefined;
+    const app = (await catalog(key)).get(key);
+    return app?.managedAppUrl ? app.appUrl : undefined;
+  }
+
+  return { catalog, portalConfiguration, asset, launchUrl };
 }

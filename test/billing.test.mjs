@@ -171,6 +171,9 @@ test("Directus only serves published signup data and images for the selected rel
   assert.deepEqual([...published.keys()], ["research"]);
   assert.equal(published.get("research").appUrl, "https://signal-preview.suncoast.systems/");
   assert.equal(published.get("research").managedAppUrl, true);
+  assert.equal(await cms.launchUrl("research"), "https://signal-preview.suncoast.systems/");
+  assert.equal(await cms.launchUrl("draft-research"), undefined);
+  assert.equal(await cms.launchUrl("https://other.test"), undefined);
   const publishedPlan = published.get("research").plans.get(plan.key);
   assert.equal(offerFor(publishedPlan, "stripe"), plan.stripePrice);
   assert.equal(offerFor(publishedPlan, "square"), "plan_research");

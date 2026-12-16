@@ -11,6 +11,18 @@ const subscriptionEvents = new Set([
 const entitledStatuses = new Set(["active", "past_due"]);
 const endedStatuses = new Set(["canceled", "unpaid", "incomplete_expired", "paused"]);
 
+function requestedTrialCancellation(event) {
+  if (event.type !== "customer.subscription.updated") return null;
+  const { object, previous_attributes: previous } = event.data;
+  if (object.status !== "trialing" || object.cancellation_details?.reason !== "cancellation_requested" ||
+      !Number.isSafeInteger(object.canceled_at)) {
+    return null;
+  }
+  const scheduledDate = Number.isSafeInteger(object.cancel_at) && previous?.cancel_at === null;
+  const scheduledPeriodEnd = object.cancel_at_period_end === true && previous?.cancel_at_period_end === false;
+  return scheduledDate || scheduledPeriodEnd ? object : null;
+}
+
 export function stripeSandbox({ key, secret, origin, store, getPortalConfiguration, signalProductUrl }, client) {
   if (!/^(sk|rk)_test_/.test(key ?? "") || !/^whsec_/.test(secret ?? "")) {
     throw new Error("Stripe test credentials and a webhook signing secret are required.");
@@ -99,7 +111,7 @@ export function stripeSandbox({ key, secret, origin, store, getPortalConfigurati
     return session.url;
   }
 
-  async function syncSubscription(order, id, { paid = false, trialCheckout = false } = {}) {
+  async function syncSubscription(order, id, { paid = false, trialCheckout = false, cancellationRequest = null } = {}) {
     const subscription = await stripe.subscriptions.retrieve(id);
     if (subscription.livemode || subscription.customer !== order.customer) throw new Error("Subscription mismatch.");
     const plan = JSON.parse(order.snapshot);
@@ -113,6 +125,18 @@ export function stripeSandbox({ key, secret, origin, store, getPortalConfigurati
       Number.isSafeInteger(subscription.trial_end) ? subscription.trial_end : null;
     const trialActive = trialEnd !== null && trialEnd > Date.now() / 1000;
     if (trialCheckout && !trialActive) return;
+
+    // Stripe uses either a cancellation date or the period-end flag in the portal.
+    // Check the current state so a delayed event cannot end paid or resumed access.
+    if (cancellationRequest && order.confirmed && order.state === "active" && trialActive &&
+        subscription.cancellation_details?.reason === "cancellation_requested" &&
+        subscription.canceled_at === cancellationRequest.canceled_at &&
+        subscription.cancel_at === cancellationRequest.cancel_at &&
+        subscription.cancel_at_period_end === cancellationRequest.cancel_at_period_end) {
+      await stripe.subscriptions.cancel(id, { invoice_now: false, prorate: false });
+      return syncSubscription(order, id);
+    }
+
     const active = trialActive || entitledStatuses.has(subscription.status);
     if (active || endedStatuses.has(subscription.status)) {
       const periodEnd = item.current_period_end;
@@ -164,7 +188,9 @@ export function stripeSandbox({ key, secret, origin, store, getPortalConfigurati
       await syncSubscription(order, session.subscription, { paid, trialCheckout });
     } else if (subscriptionEvents.has(event.type)) {
       const order = store.subscription(provider, object.id);
-      if (order) await syncSubscription(order, object.id);
+      if (order) await syncSubscription(order, object.id, {
+        cancellationRequest: requestedTrialCancellation(event),
+      });
     }
   }
 

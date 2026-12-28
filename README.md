@@ -159,3 +159,9 @@ that an unrelated workload is denied before a live checkout test.
 This worker adds memberships. Effective cancellation still cleans up the
 sandbox workspace. The shared 1 GB group requires cross-environment grant
 ownership before billing can remove a membership safely.
+
+## License
+
+Original work in this repository is licensed under the
+[GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`).
+Third-party materials and files with separate license notices retain their own terms.

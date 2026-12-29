@@ -1,0 +1,25 @@
+apiVersion: apisix.apache.org/v2
+kind: ApisixRoute
+metadata:
+  name: platform-billing-production
+spec:
+  ingressClassName: apisix
+  http:
+    - name: billing-production-webhook
+      match:
+        hosts: [billing.suncoast.systems]
+        paths: [/webhooks/stripe]
+        methods: [POST]
+      backends:
+        - serviceName: platform-billing-production
+          servicePort: 4311
+          resolveGranularity: service
+    - name: billing-production-health
+      match:
+        hosts: [billing.suncoast.systems]
+        paths: [/healthz]
+        methods: [GET, HEAD]
+      backends:
+        - serviceName: platform-billing-production
+          servicePort: 4311
+          resolveGranularity: service

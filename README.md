@@ -165,3 +165,19 @@ ownership before billing can remove a membership safely.
 Original work in this repository is licensed under the
 [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`).
 Third-party materials and files with separate license notices retain their own terms.
+
+## Production webhook verification
+
+Publish the `production` workflow target from the reviewed `prod` revision and
+reconcile `manifests/production` through Argo CD. It uses its own namespace,
+persistent order database, and image tags. The two Production Stripe entries in
+Vault are mounted under the existing runtime environment keys. This deployment
+serves health and verified live Stripe webhooks, with signup and checkout closed.
+
+Check `GET /healthz` and confirm unsigned webhook requests are rejected. At the
+existing Stripe Workbench destination for `https://billing.suncoast.systems/webhooks/stripe`,
+verify successful delivery of a signed event before inviting the first tester.
+The live destination uses the Checkout and subscription events listed above,
+plus `invoice.paid` and `invoice.payment_failed` to reconcile existing orders.
+Keep the Directus Production offer in draft until verified identity, workspace,
+Google Group and notification provisioning are ready for private enrollment.

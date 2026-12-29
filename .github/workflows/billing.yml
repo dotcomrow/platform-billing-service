@@ -3,6 +3,12 @@ on:
   pull_request:
     branches: [prod]
   workflow_dispatch:
+    inputs:
+      target:
+        description: Billing deployment to build
+        type: choice
+        options: [preview, production]
+        default: preview
 
 permissions:
   contents: read
@@ -21,7 +27,7 @@ jobs:
       - run: docker build --tag billing-sandbox-check .
 
   publish-preview:
-    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/prod'
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/prod' && inputs.target == 'preview'
     needs: verify
     concurrency:
       group: publish-billing-preview
@@ -49,3 +55,33 @@ jobs:
           latest="ghcr.io/${GITHUB_REPOSITORY,,}:latest"
           docker tag "$image" "$latest"
           docker push "$latest"
+
+  publish-production:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/prod' && inputs.target == 'production'
+    needs: verify
+    concurrency:
+      group: publish-billing-production
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8
+      - name: Publish the billing Production image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          repository="ghcr.io/${GITHUB_REPOSITORY,,}"
+          image="$repository:production-sha-${GITHUB_SHA}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker build --tag "$image" --label "org.opencontainers.image.revision=$GITHUB_SHA" .
+          docker push "$image"
+
+          prod_revision="$(git ls-remote origin refs/heads/prod | cut -f1)"
+          if [[ "$prod_revision" != "$GITHUB_SHA" ]]; then
+            echo "::notice::The release was published by commit. prod advanced before updating the production tag."
+            exit 0
+          fi
+          docker tag "$image" "$repository:production"
+          docker push "$repository:production"

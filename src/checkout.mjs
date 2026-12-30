@@ -8,6 +8,8 @@ const terminationEvents = new Set(["checkout.session.expired", "checkout.session
 const subscriptionEvents = new Set([
   "customer.subscription.updated", "customer.subscription.deleted", "customer.subscription.paused",
 ]);
+const invoiceEvents = new Set(["invoice.paid", "invoice.payment_failed"]);
+const liveWebhookTypes = new Set([...completionEvents, ...terminationEvents, ...subscriptionEvents, ...invoiceEvents]);
 const entitledStatuses = new Set(["active", "past_due"]);
 const endedStatuses = new Set(["canceled", "unpaid", "incomplete_expired", "paused"]);
 
@@ -158,6 +160,12 @@ function stripeAdapter({ key, secret, origin, store, getPortalConfiguration, sig
   function verifyEvent(raw, signature) {
     const event = stripe.webhooks.constructEvent(raw, signature, secret);
     if (event.livemode !== live) throw new Error("Stripe event does not match this billing mode.");
+    if (live && (event.object !== "event" || typeof event.id !== "string" ||
+        !/^evt_[A-Za-z0-9_]{1,128}$/.test(event.id) || typeof event.type !== "string" ||
+        event.account != null || event.context != null || !event.data?.object ||
+        typeof event.data.object !== "object" || Array.isArray(event.data.object))) {
+      throw new Error("Invalid Stripe event envelope.");
+    }
     return event;
   }
 
@@ -200,7 +208,7 @@ function stripeAdapter({ key, secret, origin, store, getPortalConfiguration, sig
       if (order) await syncSubscription(order, object.id, {
         cancellationRequest: requestedTrialCancellation(event),
       });
-    } else if (live && (event.type === "invoice.paid" || event.type === "invoice.payment_failed")) {
+    } else if (live && invoiceEvents.has(event.type)) {
       // Snapshot events can use the legacy Invoice subscription field or the
       // current parent.subscription_details shape. Only reconcile linked orders.
       const subscription = object.parent?.subscription_details?.subscription ?? object.subscription;
@@ -215,6 +223,13 @@ function stripeAdapter({ key, secret, origin, store, getPortalConfiguration, sig
   // Serialize delivery for this process so a concurrently fetched
   // older Stripe snapshot cannot overwrite a newer entitlement transition.
   let queue = Promise.resolve();
+  let pending = 0;
+  async function processLiveEvent(event) {
+    if (store.hasStripeWebhookReceipt(event.id)) return "duplicate";
+    await handleEvent(event);
+    store.recordStripeWebhookReceipt(event.id);
+    return "processed";
+  }
   return {
     id: provider,
     label: "Stripe",
@@ -223,10 +238,17 @@ function stripeAdapter({ key, secret, origin, store, getPortalConfiguration, sig
     portal,
     cancel: order => portal(order, true),
     verifyWebhook: (raw, headers) => verifyEvent(raw, headers["stripe-signature"]),
-    handleEvent(event) {
-      const work = queue.then(() => handleEvent(event));
+    async handleEvent(event) {
+      if (live && !liveWebhookTypes.has(event.type)) return "ignored";
+      if (live && pending >= 32) throw new Error("Stripe delivery queue is full.");
+      if (live) pending++;
+      const work = queue.then(() => live ? processLiveEvent(event) : handleEvent(event));
       queue = work.catch(() => {});
-      return work;
+      try {
+        return await work;
+      } finally {
+        if (live) pending--;
+      }
     },
   };
 }

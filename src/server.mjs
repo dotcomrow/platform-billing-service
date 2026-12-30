@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { createReadStream, existsSync } from "node:fs";
 import { readCatalog, validAppKey } from "./catalog.mjs";
 import { directusCatalog } from "./directus-catalog.mjs";
-import { stripeSandbox } from "./checkout.mjs";
+import { stripeLive, stripeSandbox } from "./checkout.mjs";
 import { googleGroupGrantWorker, matchesSignalGroupRules, signalMembershipClient } from "./google-group-grants.mjs";
 import { createIdentity } from "./identity.mjs";
 import { previewEmailReader } from "./preview-emails.mjs";
@@ -16,28 +16,33 @@ import { cancellationPage, catalogPage, demoCheckout, layout, profilePage } from
 const settings = process.env;
 const readPreviewEmails = previewEmailReader(settings);
 const mode = settings.BILLING_MODE ?? "demo";
-if (!["demo", "sandbox", "stripe-sandbox"].includes(mode)) throw new Error("Choose demo or sandbox.");
-const sandbox = mode !== "demo";
+if (!["demo", "sandbox", "stripe-sandbox", "production"].includes(mode)) throw new Error("Invalid billing mode.");
+const live = mode === "production";
+const sandbox = mode === "sandbox" || mode === "stripe-sandbox";
+const stripeEnabled = sandbox || live;
 const port = Number(settings.PORT ?? 4311);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid preview port.");
 const local = `http://127.0.0.1:${port}`;
 const base = new URL(settings.BILLING_ORIGIN ?? local);
-if (base.href !== `${base.origin}/` || (base.origin !== local && (!sandbox || base.protocol !== "https:"))) {
-  throw new Error("Use the loopback origin or an HTTPS sandbox origin.");
+if (base.href !== `${base.origin}/` || (base.origin !== local && (!stripeEnabled || base.protocol !== "https:"))) {
+  throw new Error("Use the loopback origin or an HTTPS billing origin.");
 }
 const origin = base.origin;
-const bindHost = settings.BILLING_BIND_HOST ?? "127.0.0.1";
-if (bindHost !== "127.0.0.1" && (bindHost !== "0.0.0.0" || !sandbox || base.protocol !== "https:")) {
-  throw new Error("An HTTPS sandbox origin is required to listen beyond loopback.");
+if (live && (origin !== "https://billing.suncoast.systems" || !settings.BILLING_DB)) {
+  throw new Error("Production billing requires its own HTTPS origin and database.");
 }
-const cms = settings.BILLING_DIRECTUS_URL ? directusCatalog({
+const bindHost = settings.BILLING_BIND_HOST ?? "127.0.0.1";
+if (bindHost !== "127.0.0.1" && (bindHost !== "0.0.0.0" || !stripeEnabled || base.protocol !== "https:")) {
+  throw new Error("An HTTPS billing origin is required to listen beyond loopback.");
+}
+const cms = !live && settings.BILLING_DIRECTUS_URL ? directusCatalog({
   baseUrl: settings.BILLING_DIRECTUS_URL, token: settings.BILLING_DIRECTUS_TOKEN,
   tokenFile: settings.BILLING_DIRECTUS_TOKEN_FILE, sandbox,
 }) : null;
 if (sandbox && ((!cms && !settings.BILLING_CATALOG) || !settings.BILLING_DB)) {
   throw new Error("Sandbox mode requires a catalog source and a separate database path.");
 }
-const localCatalog = cms ? null : readCatalog(settings.BILLING_CATALOG, { sandbox });
+const localCatalog = live || cms ? null : readCatalog(settings.BILLING_CATALOG, { sandbox });
 const store = openStore(settings.BILLING_DB ?? "billing-demo.sqlite", mode);
 const workspaceOrigin = settings.BILLING_SIGNAL_PREVIEW_WORKSPACE_ORIGIN;
 if (workspaceOrigin) {
@@ -78,14 +83,15 @@ if (portalConfiguration && !/^bpc_[A-Za-z0-9]+$/.test(portalConfiguration)) {
 }
 const checkoutProvider = settings.BILLING_CHECKOUT_PROVIDER ?? "stripe";
 const adapters = [];
-if (sandbox && (checkoutProvider === "stripe" || settings.STRIPE_SECRET_KEY || settings.STRIPE_WEBHOOK_SECRET)) {
-  adapters.push(stripeSandbox({
+if (stripeEnabled && (checkoutProvider === "stripe" || settings.STRIPE_SECRET_KEY || settings.STRIPE_WEBHOOK_SECRET)) {
+  const adapter = live ? stripeLive : stripeSandbox;
+  adapters.push(adapter({
     key: settings.STRIPE_SECRET_KEY, secret: settings.STRIPE_WEBHOOK_SECRET, origin, store,
     getPortalConfiguration: cms ? () => cms.portalConfiguration(origin) : () => portalConfiguration,
     signalProductUrl: handoff?.productUrl,
   }));
 }
-const providers = sandbox ? billingProviders(adapters, checkoutProvider, store) : null;
+const providers = stripeEnabled ? billingProviders(adapters, checkoutProvider, store) : null;
 const identity = await createIdentity({ sandbox, origin, settings, readPreviewEmails });
 const formDestinations = sandbox
   ? `'self' ${new URL(settings.OIDC_ISSUER).origin} https://accounts.google.com ${providers.origins.join(" ")}`
@@ -228,6 +234,9 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
       await provider.handleEvent(event);
       return response.writeHead(204).end();
     }
+    // Live ingress is initially limited to health and authenticated Stripe
+    // events. Enrollment is released separately with identity and fulfillment.
+    if (live) return response.writeHead(404).end();
     if (method === "POST" && request.headers.origin !== origin) return response.writeHead(403).end();
     if (method === "GET" && files.has(path)) {
       const [file, type] = files.get(path);

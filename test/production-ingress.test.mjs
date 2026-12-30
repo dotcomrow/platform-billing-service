@@ -76,6 +76,9 @@ test("production exposes health and signed live Stripe events while keeping enro
   assert.equal(await status(port, "/signup/research?start=1"), 404);
   assert.equal(await status(port, "/checkout/research/storage-1gb"), 404);
   assert.equal(await status(port, "/apps/research/checkout/storage-1gb", { method: "POST" }), 404);
+  const transactions = "/transactions/manage?app_origin=https%3A%2F%2Fsignal-preview.suncoast.systems";
+  assert.equal(await status(port, transactions), 404);
+  assert.equal(await status(port, transactions, { method: "HEAD" }), 404);
   const fixture = { id: "evt_test_fixture", object: "event", livemode: true,
     type: "invoice.paid", data: { object: { subscription: "sub_fixture" } } };
   function post(overrides = {}, { signed = true, timestamp, signingKey = secret, contentType } = {}) {

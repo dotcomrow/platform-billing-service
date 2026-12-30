@@ -152,14 +152,14 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
     layout(heading, `<section class="panel"><h1>${heading}</h1><p>${explanation}</p>
     <a href="${home}">Return to plans</a></section>`, context), status);
 
-  async function signalTransactions(status) {
+  async function accountTransactions(appKey, status) {
     let appUrl;
     try {
-      const app = (await getCatalog("research")).get("research");
+      const app = (await getCatalog(appKey)).get(appKey);
       appUrl = app?.appUrl;
     } catch (error) {
       // Keep Transactions reachable during a catalog outage.
-      console.error("Could not load the current Signal return URL.", error.message);
+      console.error("Could not load the current billing app return URL.", error.message);
     }
     return handoff.transactions(status, appUrl);
   }
@@ -185,7 +185,9 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
       const checkoutPlan = signalSignup ? { ...plan, googleGroups: "preview" } : plan;
       order = store.reserve(buyer, app, checkoutPlan, providers?.checkout.id);
     }
-    if (order.state !== "pending" || order.plan !== planKey) return redirect(response, handoff ? await signalTransactions() : "/profile");
+    if (order.state !== "pending" || order.plan !== planKey) {
+      return redirect(response, handoff ? await accountTransactions(app.key) : "/profile");
+    }
     if (signalSignup && JSON.parse(order.snapshot).googleGroups !== "preview") {
       return problem("Previous checkout pending", "The earlier sandbox checkout must expire before starting this enrollment test.", 409);
     }
@@ -201,16 +203,16 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
     return redirectForProvider(response, provider, await provider.checkout(order));
   }
 
-  async function openTransactions(buyer, action) {
+  async function openTransactions(buyer, action, appKey) {
     const cancel = action === "cancel";
-    const active = store.open(buyer.account, "research");
+    const active = store.open(buyer.account, appKey);
     const order = active?.state === "active" ? active
-      : cancel ? null : store.latestEndedOrder(buyer.account, "research");
+      : cancel ? null : store.latestEndedOrder(buyer.account, appKey);
     if (!order?.customer || (cancel && !order.subscription)) {
-      return redirect(response, await signalTransactions("no-subscription"));
+      return redirect(response, await accountTransactions(appKey, "no-subscription"));
     }
     if (cancel && store.terms(order.id)?.cancel_at) {
-      return redirect(response, await signalTransactions("cancellation-pending"));
+      return redirect(response, await accountTransactions(appKey, "cancellation-pending"));
     }
     const provider = providers.forOrder(order);
     const destination = cancel ? await provider.cancel(order) : await provider.portal(order);
@@ -273,6 +275,18 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
       if (launchUrl) return redirect(response, launchUrl);
       return problem("Application unavailable", "Return to the product page and try again.", 404);
     }
+    const transactionAction = /^\/transactions\/(manage|cancel)$/.exec(path)?.[1];
+    if (handoff && cms && transactionAction && (method === "HEAD" || method === "GET")) {
+      if (method === "HEAD") {
+        response.setHeader("Vary", "Origin");
+        if (request.headers.origin !== accountUrl.origin) return response.writeHead(404).end();
+        response.setHeader("Access-Control-Allow-Origin", accountUrl.origin);
+      }
+      const app = await cms.appForOrigin(url.searchParams.get("app_origin"));
+      if (!app) return response.writeHead(404).end();
+      if (method === "HEAD") return response.writeHead(204).end();
+      return redirect(response, await identity.begin(request, response, { action: transactionAction, appKey: app.key }));
+    }
     const person = await identity.current(request);
     context.person = person;
     const owned = id => {
@@ -301,7 +315,8 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
         return await startCheckout(buyer, app, app.plans.get("storage-1gb"), "storage-1gb");
       }
       if (after.action === "manage" || after.action === "cancel") {
-        return await openTransactions(buyer, after.action);
+        // Existing authorization flows and legacy transaction URLs predate appKey.
+        return await openTransactions(buyer, after.action, after.appKey ?? "research");
       }
       return redirect(response, home);
     }
@@ -316,7 +331,9 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
       }
       if (path === "/profile" || /^\/profile\/subscriptions\/[^/]+\/cancel$/.test(path)) {
         const returned = url.searchParams.get("return");
-        return redirect(response, await signalTransactions(["checkout", "portal"].includes(returned) ? returned : undefined));
+        const requestedApp = url.searchParams.get("app");
+        const appKey = returned === "portal" && validAppKey(requestedApp) ? requestedApp : "research";
+        return redirect(response, await accountTransactions(appKey, ["checkout", "portal"].includes(returned) ? returned : undefined));
       }
       if (path === "/signup/research" || path === "/apps/research") return redirect(response, handoff.productUrl);
     }
@@ -325,7 +342,7 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
       return redirect(response, home);
     }
     if (handoff && method === "POST" && path.startsWith("/profile/")) {
-      return redirect(response, await signalTransactions());
+      return redirect(response, await accountTransactions("research"));
     }
     if (method === "GET" && path === "/profile") {
       const cancel = url.searchParams.get("view") === "cancel";

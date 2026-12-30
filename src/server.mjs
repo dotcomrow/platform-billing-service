@@ -20,6 +20,7 @@ if (!["demo", "sandbox", "stripe-sandbox", "production"].includes(mode)) throw n
 const live = mode === "production";
 const sandbox = mode === "sandbox" || mode === "stripe-sandbox";
 const stripeEnabled = sandbox || live;
+const maxRequestBytes = 256 * 1024;
 const port = Number(settings.PORT ?? 4311);
 if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error("Invalid preview port.");
 const local = `http://127.0.0.1:${port}`;
@@ -122,7 +123,7 @@ async function body(request) {
   let size = 0;
   for await (const chunk of request) {
     size += chunk.length;
-    if (size > 256 * 1024) throw new Error("Request body exceeds the limit.");
+    if (size > maxRequestBytes) throw new Error("Request body exceeds the limit.");
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
@@ -228,10 +229,27 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
     if (webhook) {
       const provider = providers?.webhook(webhook[1]);
       if (!provider) return response.writeHead(404).end();
+      if (live) {
+        if (Number(request.headers["content-length"]) > maxRequestBytes) return response.writeHead(413).end();
+        if (typeof request.headers["stripe-signature"] !== "string") return response.writeHead(400).end();
+        const mediaType = request.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase();
+        if (mediaType !== "application/json") return response.writeHead(415).end();
+      }
       let event;
       try { event = await provider.verifyWebhook(await body(request), request.headers); }
       catch { return response.writeHead(400).end(); }
-      await provider.handleEvent(event);
+      const started = performance.now();
+      const logDelivery = outcome => console.info(JSON.stringify({
+        component: "stripe-webhook", eventId: event.id, eventType: event.type,
+        outcome, durationMs: Math.round(performance.now() - started),
+      }));
+      try {
+        const outcome = await provider.handleEvent(event);
+        if (live && outcome !== "ignored") logDelivery(outcome);
+      } catch (error) {
+        if (live) logDelivery("failed");
+        throw error;
+      }
       return response.writeHead(204).end();
     }
     // Live ingress is initially limited to health and authenticated Stripe

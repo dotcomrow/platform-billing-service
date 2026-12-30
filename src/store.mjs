@@ -71,6 +71,12 @@ export function openStore(file, mode = "demo") {
     db.close();
     throw error;
   }
+  if (environment === "production") {
+    db.exec(`CREATE TABLE IF NOT EXISTS stripe_webhook_receipts (
+      event_id TEXT PRIMARY KEY, received_at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS stripe_webhook_receipts_received_at ON stripe_webhook_receipts(received_at);`);
+  }
   const orders = `SELECT id, account, email, app, plan, snapshot, state, provider, customer,
     provider_checkout AS checkout, provider_subscription AS subscription, confirmed FROM orders`;
   const get = id => sql(`${orders} WHERE id = ?`, "get", id);
@@ -90,6 +96,15 @@ export function openStore(file, mode = "demo") {
 
   return {
     get, open,
+    hasStripeWebhookReceipt: id => Boolean(sql(
+      "SELECT 1 FROM stripe_webhook_receipts WHERE event_id = ?", "get", id,
+    )),
+    recordStripeWebhookReceipt(id, now = Date.now()) {
+      // Stripe allows manual delivery retries for up to 30 days.
+      const cutoff = now - 35 * 24 * 60 * 60 * 1000;
+      sql("INSERT OR IGNORE INTO stripe_webhook_receipts VALUES (?, ?)", "run", id, now);
+      sql("DELETE FROM stripe_webhook_receipts WHERE received_at < ?", "run", cutoff);
+    },
     latestEndedOrder: (account, app) => sql(
       `${orders} WHERE account = ? AND app = ? AND state = 'ended' AND customer IS NOT NULL ORDER BY rowid DESC LIMIT 1`,
       "get", account, app,

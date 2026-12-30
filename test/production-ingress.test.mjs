@@ -6,6 +6,7 @@ import { get, request } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import Stripe from "stripe";
 import { stripeLive } from "../src/checkout.mjs";
@@ -24,9 +25,10 @@ async function localPort() {
   return port;
 }
 
-function status(port, path, { method = "GET", body, signature } = {}) {
+function status(port, path, { method = "GET", body, signature, contentType = "application/json" } = {}) {
   return new Promise((resolve, reject) => {
-    const headers = { Host: host, ...(signature ? { "Stripe-Signature": signature } : {}) };
+    const headers = { Host: host, ...(signature ? { "Stripe-Signature": signature } : {}),
+      ...(body !== undefined ? { "Content-Type": contentType, "Content-Length": Buffer.byteLength(body) } : {}) };
     const accept = response => {
       response.resume();
       resolve(response.statusCode);
@@ -74,24 +76,42 @@ test("production exposes health and signed live Stripe events while keeping enro
   assert.equal(await status(port, "/signup/research?start=1"), 404);
   assert.equal(await status(port, "/checkout/research/storage-1gb"), 404);
   assert.equal(await status(port, "/apps/research/checkout/storage-1gb", { method: "POST" }), 404);
-  const fixture = { id: "evt_test_fixture", type: "invoice.paid", data: { object: { subscription: "sub_fixture" } } };
-  function post(livemode, signed = true) {
-    const body = JSON.stringify({ ...fixture, livemode });
-    const signature = signed ? webhooks.generateTestHeaderString({ payload: body, secret }) : undefined;
-    return status(port, "/webhooks/stripe", { method: "POST", body, signature });
+  const fixture = { id: "evt_test_fixture", object: "event", livemode: true,
+    type: "invoice.paid", data: { object: { subscription: "sub_fixture" } } };
+  function post(overrides = {}, { signed = true, timestamp, signingKey = secret, contentType } = {}) {
+    const body = JSON.stringify({ ...fixture, ...overrides });
+    const signature = signed ? webhooks.generateTestHeaderString({ payload: body, secret: signingKey, timestamp }) : undefined;
+    return status(port, "/webhooks/stripe", { method: "POST", body, signature, contentType });
   }
-  assert.equal(await post(true, false), 400);
-  assert.equal(await post(false), 400);
-  assert.equal(await post(true), 204);
+  assert.equal(await post({}, { signed: false }), 400);
+  assert.equal(await post({ livemode: false }), 400);
+  assert.equal(await post({ account: "acct_unrelated" }), 400);
+  assert.equal(await post({ data: {} }), 400);
+  assert.equal(await post({}, { signingKey: "whsec_different_fixture" }), 400);
+  assert.equal(await post({}, { timestamp: Math.floor(Date.now() / 1000) - 360 }), 400);
+  assert.equal(await post({}, { contentType: "text/plain" }), 415);
+  assert.equal(await post({ extra: "x".repeat(256 * 1024) }), 413);
+  assert.deepEqual(await Promise.all([post(), post()]), [204, 204]);
+  assert.equal(await post({ id: "evt_unrelated", type: "customer.created" }), 204);
+  const db = new DatabaseSync(join(dir, "orders.sqlite"), { readOnly: true });
+  try {
+    assert.deepEqual(db.prepare("SELECT event_id FROM stripe_webhook_receipts").all().map(row => row.event_id), [fixture.id]);
+    assert.equal(db.prepare("SELECT count(*) AS total FROM orders").get().total, 0);
+  } finally {
+    db.close();
+  }
 });
 
 test("live invoice events reconcile the linked subscription with both Stripe snapshot shapes", async () => {
   const order = { id: "order_fixture", confirmed: 1, customer: "cus_fixture", snapshot: '{"providerOffers":{"stripe":"price_fixture"}}' };
   const applied = [];
   const reads = [];
+  const delivered = new Set();
   const store = {
     subscription: (_, id) => id === "sub_fixture" ? order : null,
     applySubscription: (...args) => applied.push(args),
+    hasStripeWebhookReceipt: id => delivered.has(id),
+    recordStripeWebhookReceipt: id => delivered.add(id),
   };
   const client = {
     subscriptions: {
@@ -106,13 +126,19 @@ test("live invoice events reconcile the linked subscription with both Stripe sna
   assert.throws(() => stripeLive({ key: "rk_test_offline_fixture", secret, origin, store }, client));
   const adapter = stripeLive({ key, secret, origin, store }, client);
   const invoice = { customer: order.customer, subscription: "sub_fixture", status: "paid", amount_paid: 999 };
-  await adapter.handleEvent({ type: "invoice.paid", data: { object: invoice } });
+  const paid = { id: "evt_paid", type: "invoice.paid", data: { object: invoice } };
+  assert.equal(await adapter.handleEvent(paid), "processed");
+  assert.equal(await adapter.handleEvent(paid), "duplicate");
   const failed = { customer: order.customer, status: "open", amount_paid: 0, parent: {
     subscription_details: { subscription: "sub_fixture" },
   } };
-  await adapter.handleEvent({ type: "invoice.payment_failed", data: { object: failed } });
-  await adapter.handleEvent({ type: "invoice.paid", data: { object: { ...invoice, customer: "cus_unrelated" } } });
+  await adapter.handleEvent({ id: "evt_failed", type: "invoice.payment_failed", data: { object: failed } });
+  await adapter.handleEvent({ id: "evt_unrelated", type: "invoice.paid", data: { object: { ...invoice, customer: "cus_unrelated" } } });
   assert.deepEqual(reads, ["sub_fixture", "sub_fixture"]);
+  const retry = { ...paid, id: "evt_retry" };
+  client.subscriptions.retrieve = async () => { throw new Error("Temporary Stripe unavailability."); };
+  await assert.rejects(adapter.handleEvent(retry), /Temporary Stripe unavailability/);
+  assert.equal(delivered.has(retry.id), false);
   assert.deepEqual(applied.map(row => row.slice(0, 4)), [
     [order.id, "sub_fixture", true, true],
     [order.id, "sub_fixture", true, false],

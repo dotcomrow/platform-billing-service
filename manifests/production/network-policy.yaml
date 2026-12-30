@@ -18,4 +18,5 @@ spec:
               app.kubernetes.io/name: apisix
       ports:
         - protocol: TCP
-          port: 4311
+          # Meshed APISIX connections arrive at the Linkerd inbound proxy.
+          port: 4143

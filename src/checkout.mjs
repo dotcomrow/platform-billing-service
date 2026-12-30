@@ -107,7 +107,9 @@ function stripeAdapter({ key, secret, origin, store, getPortalConfiguration, sig
 
   async function portal(order, cancel = false) {
     assertProvider(order);
-    const returnUrl = `${origin}/profile?return=portal`;
+    const returnPage = new URL("/profile?return=portal", origin);
+    if (signalProductUrl) returnPage.searchParams.set("app", order.app);
+    const returnUrl = returnPage.href;
     const configuration = await validPortalConfiguration();
     const session = await stripe.billingPortal.sessions.create({
       customer: order.customer, return_url: returnUrl,

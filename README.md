@@ -29,6 +29,13 @@ The billing service separates sandbox mode from processor selection. Set `BILLIN
 
 Point a Stripe sandbox webhook at `POST /webhooks/stripe` with Checkout completed, asynchronous success/failure, expiration, and subscription updated/deleted/paused events. Set the sandbox Customer Portal to allow end-of-period cancellation, payment methods and invoice history. Keep plan switching disabled. Keycloak Transactions opens Stripe for subscription review, invoices, and cancellation confirmation. Billing records changes after verified Stripe webhooks. A redirect back from Checkout cannot activate the plan. Fulfillment requires a signed Stripe event, and the server re-reads the Checkout Session and checks the linked subscription, customer and price. Application access follows the verified sign-in email stored at checkout.
 
+Keycloak Transactions uses `/transactions/manage` and `/transactions/cancel` on
+the existing hosted Preview Billing origin. Billing matches `app_origin` to a
+published Preview offer's managed app URL in Directus. The Account Console can
+probe the navigation with a credential-free `HEAD` from the configured
+`BILLING_ACCOUNT_URL` origin. Navigating to it requires a fresh sign-in and
+resolves orders for that account and the matched app key.
+
 Plans can set `trialDays` to the duration of a free trial. Stripe Checkout collects a card at signup. A verified zero-charge Checkout Session for a subscription in `trialing` state starts app access without recording a paid receipt. The Profile page shows when the first scheduled charge is due. The portal uses the end-of-period setting for subscriptions. If a customer confirms cancellation while Stripe still reports a free trial, Billing ends the trial when it processes the signed cancellation request. Paid access continues through the paid period. Effective trial cancellation uses the same cleanup and confirmation email as other effective cancellations.
 
 Demo uses a local membership ledger and a simulated email outbox. The hosted Signal sandbox verifies its configured Google Group grants and can send a Directus-backed onboarding email. Stripe owns payment receipts and invoice history. Before enabling customer access, verify external test-user group membership and access after sign-in, cancellation without removing pre-existing or separately granted memberships, and receipt and onboarding delivery in a controlled test. This preview rejects live Stripe keys.

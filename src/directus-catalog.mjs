@@ -103,5 +103,19 @@ export function directusCatalog({ baseUrl, token, tokenFile, sandbox, channel = 
     return app?.managedAppUrl ? app.appUrl : undefined;
   }
 
-  return { catalog, portalConfiguration, asset, launchUrl };
+  async function appForOrigin(origin) {
+    if (typeof origin !== "string") return undefined;
+    try {
+      const url = new URL(origin);
+      if (url.protocol !== "https:" || url.origin !== origin || url.port ||
+          !url.hostname.endsWith(".suncoast.systems")) return undefined;
+    } catch {
+      return undefined;
+    }
+    const matches = [...(await catalog()).values()].filter(app =>
+      app.managedAppUrl && new URL(app.appUrl).origin === origin);
+    return matches.length === 1 ? matches[0] : undefined;
+  }
+
+  return { catalog, portalConfiguration, asset, launchUrl, appForOrigin };
 }

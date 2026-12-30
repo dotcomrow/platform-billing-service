@@ -152,12 +152,14 @@ test("Directus only serves published signup data and images for the selected rel
     { slug: "research", status: "published", release_channel: "prod", image_id: productionImage },
   ];
   const paths = [];
+  let registeredPreviewUrl = "https://signal-preview.suncoast.systems/";
+  let offerFallback = app.appUrl;
   const cms = directusCatalog({ baseUrl: "https://cms.example.test", token: "fixture", sandbox: true }, async url => {
     paths.push(url.pathname);
     if (url.pathname === "/items/platform_apps") {
       assert.equal(url.searchParams.get("fields"), "app_key,preview_url");
       assert.equal(url.searchParams.get("filter[app_key][_in]"), "research");
-      return Response.json({ data: [{ app_key: "research", preview_url: "https://signal-preview.suncoast.systems/" }] });
+      return Response.json({ data: [{ app_key: "research", preview_url: registeredPreviewUrl }] });
     }
     if (url.pathname === "/items/cms_billing_settings/preview") {
       return Response.json({ data: { id: "preview", billing_origin: "https://billing-preview.suncoast.systems", stripe_portal_configuration_id: "bpc_fixture" } });
@@ -165,7 +167,7 @@ test("Directus only serves published signup data and images for the selected rel
     if (url.pathname.startsWith("/assets/")) return new Response(new Uint8Array([1, 2, 3]), { headers: { "Content-Type": "image/png" } });
     assert.equal(url.searchParams.get("filter[status][_eq]"), "published");
     assert.equal(url.searchParams.get("filter[release_channel][_eq]"), "preview");
-    return Response.json({ data: records });
+    return Response.json({ data: [{ ...records[0], app_url: offerFallback }, ...records.slice(1)] });
   });
   const published = await cms.catalog();
   assert.deepEqual([...published.keys()], ["research"]);
@@ -174,6 +176,16 @@ test("Directus only serves published signup data and images for the selected rel
   assert.equal(await cms.launchUrl("research"), "https://signal-preview.suncoast.systems/");
   assert.equal(await cms.launchUrl("draft-research"), undefined);
   assert.equal(await cms.launchUrl("https://other.test"), undefined);
+  assert.equal((await cms.appForOrigin("https://signal-preview.suncoast.systems")).key, "research");
+  assert.equal(await cms.appForOrigin("https://signal.suncoast.systems"), undefined);
+  assert.equal(await cms.appForOrigin("https://signal-preview.suncoast.systems.invalid"), undefined);
+  assert.equal(await cms.appForOrigin("https://signal-preview.suncoast.systems/path"), undefined);
+  offerFallback = registeredPreviewUrl;
+  registeredPreviewUrl = "https://new-live-config-preview.suncoast.systems/app";
+  assert.equal(await cms.appForOrigin("https://signal-preview.suncoast.systems"), undefined);
+  assert.equal((await cms.appForOrigin("https://new-live-config-preview.suncoast.systems")).key, "research");
+  registeredPreviewUrl = null;
+  assert.equal(await cms.appForOrigin("https://signal-preview.suncoast.systems"), undefined);
   const publishedPlan = published.get("research").plans.get(plan.key);
   assert.equal(offerFor(publishedPlan, "stripe"), plan.stripePrice);
   assert.equal(offerFor(publishedPlan, "square"), "plan_research");
@@ -334,7 +346,10 @@ test("sandbox fulfillment checks the authoritative checkout and closes access af
   assert.equal(portalInput.flow_data.subscription_cancel.subscription, checkout.subscription);
   assert.equal(portalInput.customer, checkout.customer);
   assert.equal(portalInput.configuration, "bpc_fixture");
-  assert.equal(portalInput.return_url, settings.origin + "/profile?return=portal");
+  const portalReturn = new URL(portalInput.return_url);
+  assert.equal(portalReturn.origin + portalReturn.pathname, settings.origin + "/profile");
+  assert.equal(portalReturn.searchParams.get("return"), "portal");
+  assert.equal(portalReturn.searchParams.get("app"), order.app);
   assert.equal(portalInput.flow_data.after_completion.redirect.return_url, portalInput.return_url);
   portalConfig.features.subscription_cancel.mode = "immediately";
   await assert.rejects(payment.portal(store.get(order.id), true), /does not match the billing policy/);

@@ -11,7 +11,7 @@ import { directusCatalog } from "../src/directus-catalog.mjs";
 import { createIdentity } from "../src/identity.mjs";
 import { billingProviders } from "../src/providers.mjs";
 import { openStore } from "../src/store.mjs";
-import { signalHandoff } from "../src/signal-handoff.mjs";
+import { accountTransactionsLocation, signalHandoff } from "../src/signal-handoff.mjs";
 
 const orderOwner = { account: "reviewer", email: "researcher@example.test" };
 const app = readCatalog().get("research");
@@ -35,6 +35,17 @@ test("Signal preview handoff only accepts the configured product and account con
   assert.equal(new URL(handoff.transactions("portal")).searchParams.has("referrer_uri"), false);
   assert.throws(() => signalHandoff(signalProduct.replace("www-preview", "www"), accountConsole));
   assert.throws(() => signalHandoff(signalProduct, new URL("https://bad.example/")));
+});
+
+test("account transactions preserve a managed app view without changing the trusted return origin", () => {
+  const appUrl = "https://signal.suncoast.systems/?view=overview&tab=storage#workspace";
+  const returned = accountTransactionsLocation(accountConsole, undefined, appUrl);
+  assert.equal(returned.origin + returned.pathname, accountConsole.href);
+  assert.equal(returned.hash, "#suncoast-transactions");
+  assert.equal(returned.searchParams.get("referrer_uri"), appUrl);
+  for (const invalid of ["https://signal.suncoast.systems.example/", "https://name@signal.suncoast.systems/", "http://signal.suncoast.systems/"]) {
+    assert.equal(accountTransactionsLocation(accountConsole, undefined, invalid).searchParams.has("referrer_uri"), false);
+  }
 });
 
 test("an account has one pending subscription per app and both Research groups on activation", () => {

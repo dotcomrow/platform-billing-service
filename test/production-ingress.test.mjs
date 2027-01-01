@@ -148,7 +148,9 @@ test("production transaction history only exposes confirmed orders for the signe
   assert.equal(store.transaction(first.account, trial.id).customer, "cus_owner");
   const html = transactionsPage(store.transactions(first.account), store.terms, {
     live: true, home: "/transactions", accountUrl: new URL("https://auth.example.test/realms/external/account/#suncoast-transactions"),
+    appReturnUrl: "https://signal.suncoast.systems/?view=overview&tab=storage",
   });
+  assert.match(html, /name="referrer_uri" value="https:\/\/signal\.suncoast\.systems\/\?view=overview&amp;tab=storage"/);
   assert.match(html, /Signal · Storage plan/);
   assert.match(html, /Trial ends/);
   assert.match(html, /action="\/transactions\/portal"/);

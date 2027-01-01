@@ -32,6 +32,8 @@ export function layout(title, content, { sandbox, live, person, home, accountUrl
 }
 
 export function transactionsPage(orders, termsFor, context) {
+  const appReturnField = context.appReturnUrl
+    ? `<input type="hidden" name="referrer_uri" value="${e(context.appReturnUrl)}">` : "";
   const rows = orders.map(order => {
     const plan = JSON.parse(order.snapshot);
     const terms = termsFor(order.id);
@@ -41,6 +43,7 @@ export function transactionsPage(orders, termsFor, context) {
       <p>${e(status)}</p><p>${money(plan.minorAmount, plan.currency)} / ${e(plan.interval)}</p>
       <form method="post" action="/transactions/portal">
         <input type="hidden" name="order" value="${e(order.id)}">
+        ${appReturnField}
         <button class="button">Manage subscription and invoices</button>
       </form></article>`;
   }).join("");

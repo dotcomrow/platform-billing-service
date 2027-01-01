@@ -8,7 +8,7 @@ import { createIdentity } from "./identity.mjs";
 import { previewEmailReader } from "./preview-emails.mjs";
 import { billingProviders } from "./providers.mjs";
 import { openStore } from "./store.mjs";
-import { signalHandoff, signalPreviewUrl } from "./signal-handoff.mjs";
+import { accountTransactionsLocation, platformAppUrl, signalHandoff } from "./signal-handoff.mjs";
 import { previewNotificationWorker } from "./preview-notifications.mjs";
 import { previewWorkspaceHandlers, previewWorkspaceWorker } from "./preview-workspace-worker.mjs";
 import { cancellationPage, catalogPage, demoCheckout, layout, profilePage, transactionsPage } from "./views.mjs";
@@ -63,8 +63,7 @@ const handoff = hostedPreview && settings.BILLING_SIGNAL_PRODUCT_URL
   ? signalHandoff(settings.BILLING_SIGNAL_PRODUCT_URL, accountUrl) : null;
 const getCatalog = slug => cms ? cms.catalog(slug) : localCatalog;
 const liveTransactions = live && Boolean(accountUrl);
-const accountTransactionsUrl = liveTransactions ? new URL(accountUrl) : null;
-if (accountTransactionsUrl) accountTransactionsUrl.hash = "suncoast-transactions";
+const accountTransactionsUrl = liveTransactions ? accountTransactionsLocation(accountUrl) : null;
 const home = liveTransactions ? "/transactions" : handoff?.productUrl ?? (localCatalog?.size ? `/signup/${localCatalog.keys().next().value}` : "/");
 const groupOrigin = settings.BILLING_GOOGLE_GROUPS_ORIGIN;
 const membership = hostedPreview && groupOrigin ? signalMembershipClient(groupOrigin) : null;
@@ -93,7 +92,9 @@ if (stripeEnabled && (checkoutProvider === "stripe" || settings.STRIPE_SECRET_KE
     key: settings.STRIPE_SECRET_KEY, secret: settings.STRIPE_WEBHOOK_SECRET, origin, store,
     getPortalConfiguration: cms ? () => cms.portalConfiguration(origin) : () => portalConfiguration,
     signalProductUrl: handoff?.productUrl,
-    portalReturnUrl: accountTransactionsUrl?.href,
+    getPortalReturnUrl: liveTransactions ? (order, appReturnUrl) => accountTransactionsLocation(
+      accountUrl, undefined, appReturnUrl ?? JSON.parse(order.snapshot).appUrl,
+    ).href : undefined,
   }));
 }
 const providers = stripeEnabled ? billingProviders(adapters, checkoutProvider, store) : null;
@@ -107,6 +108,12 @@ const files = new Map([
   ["/assets/billing.css", [new URL("../assets/billing.css", import.meta.url), "text/css; charset=utf-8"]],
   ["/assets/research.jpg", [new URL("../../research-evidence-verified.jpg", import.meta.url), "image/jpeg"]],
 ]);
+
+function productionTransactionsPath(appReturnUrl) {
+  const url = new URL("/transactions", origin);
+  if (appReturnUrl) url.searchParams.set("referrer_uri", appReturnUrl);
+  return url.pathname + url.search;
+}
 
 function redirect(response, destination) {
   response.writeHead(303, { Location: String(destination) }).end();
@@ -181,7 +188,7 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
       const requiresWorkspace = sandbox && app.key === "research" && plan.fulfillmentRules?.some(rule =>
         rule.action === "run_app_handler" && Object.values(previewWorkspaceHandlers).includes(rule.target));
       if (requiresWorkspace && (!workspaceOrigin || !buyer.principal ||
-          !app.managedAppUrl || !signalPreviewUrl(app.appUrl))) {
+          !app.managedAppUrl || !platformAppUrl(app.appUrl))) {
         return problem("Test workspace unavailable", "Sign in again or try after the preview workspace service is enabled.", 503);
       }
       if (providers && !providers.available(plan)) {
@@ -270,9 +277,14 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
           response.setHeader("Access-Control-Allow-Origin", accountUrl.origin);
           return response.writeHead(204).end();
         }
+        const appReturnUrl = platformAppUrl(url.searchParams.get("referrer_uri"));
+        const transactionsPath = productionTransactionsPath(appReturnUrl);
         const person = await identity.current(request);
-        if (!person?.account) return redirect(response, await identity.begin(request, response, "/transactions"));
-        return html(response, transactionsPage(store.transactions(person.account), store.terms, context));
+        if (!person?.account) return redirect(response, await identity.begin(request, response, transactionsPath));
+        return html(response, transactionsPage(store.transactions(person.account), store.terms, {
+          ...context, home: transactionsPath, appReturnUrl,
+          accountUrl: accountTransactionsLocation(accountUrl, undefined, appReturnUrl),
+        }));
       }
       if (method === "GET" && path === "/assets/billing.css") {
         const [file, type] = files.get(path);
@@ -282,23 +294,25 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
       }
       if (method === "GET" && path === "/auth/callback") {
         try {
-          await identity.callback(request, response, url);
+          const { after } = await identity.callback(request, response, url);
+          return redirect(response, after);
         } catch {
           return problem("Sign-in could not be completed", "Open Transactions and sign in to your Suncoast account again.", 401);
         }
-        return redirect(response, "/transactions");
       }
       if (method === "POST" && path === "/transactions/portal") {
         if (request.headers.origin !== origin) return response.writeHead(403).end();
         const mediaType = request.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase();
         if (mediaType !== "application/x-www-form-urlencoded") return response.writeHead(415).end();
+        const form = new URLSearchParams((await body(request)).toString());
+        const appReturnUrl = platformAppUrl(form.get("referrer_uri"));
         const person = await identity.current(request);
-        if (!person?.account) return redirect(response, "/transactions");
-        const orderId = new URLSearchParams((await body(request)).toString()).get("order");
+        if (!person?.account) return redirect(response, productionTransactionsPath(appReturnUrl));
+        const orderId = form.get("order");
         const order = orderId && store.transaction(person.account, orderId);
         if (!order) return problem("Subscription unavailable", "This subscription could not be found for your account.", 404);
         const provider = providers.forOrder(order);
-        return redirectForProvider(response, provider, await provider.portal(order));
+        return redirectForProvider(response, provider, await provider.portal(order, false, appReturnUrl));
       }
       return response.writeHead(404).end();
     }

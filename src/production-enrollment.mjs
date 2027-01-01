@@ -8,9 +8,9 @@ const googlePrincipal = /^google:[A-Za-z0-9_-]{1,128}$/;
 const workspaceOrigin = "http://research-billing-production.research.svc.cluster.local:8083";
 const notificationOrigin = "http://platform-notification-billing-production.directus.svc.cluster.local:8084";
 
-export function eligibleProductionBuyer(person, emails) {
-  return Boolean(person?.account && googlePrincipal.test(person.principal ?? "") &&
-    emails.has(person.email?.toLowerCase()));
+export function eligibleProductionBuyer(person, { publicSignup = false, emails } = {}) {
+  return Boolean(person?.account && googlePrincipal.test(person.principal ?? "") && person.email &&
+    (publicSignup || emails?.has(person.email.toLowerCase())));
 }
 
 export function acceptsProductionOffer(app, plan) {

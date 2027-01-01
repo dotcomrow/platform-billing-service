@@ -48,13 +48,13 @@ export function transactionsPage(orders, termsFor, context) {
       </form></article>`;
   }).join("");
   const offer = context.enrollment;
-  const privateOffer = offer ? `<section class="panel"><h2>${e(offer.app.name)} · ${e(offer.plan.name)}</h2>
+  const enrollment = offer ? `<section class="panel"><h2>${e(offer.app.name)} · ${e(offer.plan.name)}</h2>
     <p>${e(offer.plan.trialDays)} days free. Card required. Then ${money(offer.plan.minorAmount, offer.plan.currency)}
       / ${e(offer.plan.interval)} unless you cancel before your trial ends.</p>
     ${form("/transactions/enroll", offer.order ? "Resume checkout" : "Start free trial")}</section>` : "";
   return layout("Transactions", `<section class="panel"><h1>Transactions</h1>
     ${rows ? "<p>View your subscriptions and open Stripe for invoices or receipts.</p>" : "<p>No production subscriptions were found for this account.</p>"}
-    </section>${privateOffer}${rows}`, context);
+    </section>${enrollment}${rows}`, context);
 }
 
 export function catalogPage(app, context, allApps, order) {

@@ -95,8 +95,9 @@ const productionCms = live && settings.BILLING_DIRECTUS_URL && settings.BILLING_
 const productionMembership = live && settings.BILLING_PRODUCTION_GOOGLE_GROUPS_ORIGIN
   ? signalMembershipClient(settings.BILLING_PRODUCTION_GOOGLE_GROUPS_ORIGIN, fetch, "prod")
   : null;
-const privateEnrollment = liveTransactions && productionCms && productionMembership &&
-  validAppKey(productionAppKey) && validAppKey(productionPlanKey) && Boolean(settings.BILLING_PRODUCTION_TEST_EMAILS_FILE);
+const productionEnrollment = liveTransactions && productionCms && productionMembership &&
+  validAppKey(productionAppKey) && validAppKey(productionPlanKey);
+const publicProductionSignup = settings.BILLING_PRODUCTION_PUBLIC_SIGNUP === "true";
 const getProductionApp = async key => (await productionCms.catalog(key)).get(key);
 if (productionCms && productionMembership) {
   const runFulfillment = productionFulfillment({ store, getApp: getProductionApp });
@@ -132,8 +133,9 @@ const files = new Map([
   ["/assets/research.jpg", [new URL("../../research-evidence-verified.jpg", import.meta.url), "image/jpeg"]],
 ]);
 
-function productionTransactionsPath(appReturnUrl) {
+function productionTransactionsPath(appReturnUrl, enroll = false) {
   const url = new URL("/transactions", origin);
+  if (enroll) url.searchParams.set("enroll", "1");
   if (appReturnUrl) url.searchParams.set("referrer_uri", appReturnUrl);
   return url.pathname + url.search;
 }
@@ -238,17 +240,21 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
     return redirectForProvider(response, provider, await provider.checkout(order));
   }
 
-  async function approvedProductionBuyer(person) {
-    if (!privateEnrollment || !person?.account) return false;
+  async function approvedProductionBuyer(person, enroll) {
+    if (!productionEnrollment || !person?.account) return false;
+    if (publicProductionSignup) return enroll && eligibleProductionBuyer(person, { publicSignup: true });
+    const allowlistFile = settings.BILLING_PRODUCTION_TEST_EMAILS_FILE;
+    if (!allowlistFile) return false;
     try {
-      return eligibleProductionBuyer(person, parsePreviewEmails(await readFile(settings.BILLING_PRODUCTION_TEST_EMAILS_FILE, "utf8")));
+      const emails = parsePreviewEmails(await readFile(allowlistFile, "utf8"));
+      return eligibleProductionBuyer(person, { emails });
     } catch (error) {
       if (error.code !== "ENOENT") console.warn("Could not read the private production enrollment allowlist.");
       return false;
     }
   }
 
-  async function openPrivateEnrollment(person) {
+  async function openProductionEnrollment(person) {
     const app = await getProductionApp(productionAppKey);
     const plan = app?.plans.get(productionPlanKey);
     if (!acceptsProductionOffer(app, plan) || !providers.available(plan)) return null;
@@ -321,13 +327,14 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
           return response.writeHead(204).end();
         }
         const appReturnUrl = platformAppUrl(url.searchParams.get("referrer_uri"));
-        const transactionsPath = productionTransactionsPath(appReturnUrl);
+        const enroll = url.searchParams.get("enroll") === "1";
+        const transactionsPath = productionTransactionsPath(appReturnUrl, enroll);
         const person = await identity.current(request);
         if (!person?.account) return redirect(response, await identity.begin(request, response, transactionsPath));
         let enrollment;
-        if (await approvedProductionBuyer(person)) {
-          try { enrollment = await openPrivateEnrollment(person); }
-          catch { console.warn("Could not read the private production offer."); }
+        if (await approvedProductionBuyer(person, enroll)) {
+          try { enrollment = await openProductionEnrollment(person); }
+          catch { console.warn("Could not read the production enrollment offer."); }
         }
         if (enrollment) response.setHeader("Content-Security-Policy",
           contentSecurityPolicy(`'self' ${stripePortalOrigin} https://checkout.stripe.com`));
@@ -351,11 +358,11 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
         }
       }
       if (method === "POST" && path === "/transactions/enroll") {
-        if (!privateEnrollment) return response.writeHead(404).end();
+        if (!productionEnrollment) return response.writeHead(404).end();
         if (request.headers.origin !== origin) return response.writeHead(403).end();
         const person = await identity.current(request);
-        if (!await approvedProductionBuyer(person)) return response.writeHead(404).end();
-        const available = await openPrivateEnrollment(person);
+        if (!await approvedProductionBuyer(person, true)) return response.writeHead(404).end();
+        const available = await openProductionEnrollment(person);
         if (!available) return redirect(response, "/transactions");
         const { app, plan } = available;
         await productionMembership.checkBuyer(person.email);

@@ -102,9 +102,9 @@ test("a signed production trial provisions one workspace, grants both groups and
     livemode: true, mode: "subscription", status: "complete", payment_method_collection: "always",
     amount_total: 0, payment_status: "no_payment_required", subscription: "sub_fixture",
     line_items: { data: [{ price: { id: plan.stripePrice }, quantity: 1 }] } };
-  const subscription = { customer: "cus_fixture", livemode: true, status: "trialing",
-    trial_end: Math.floor(Date.now() / 1000) + 3600,
-    items: { data: [{ price: { id: plan.stripePrice }, quantity: 1 }] } };
+  const trialEnd = Math.floor(Date.now() / 1000) + 3600;
+  const subscription = { customer: "cus_fixture", livemode: true, status: "trialing", trial_end: trialEnd,
+    items: { data: [{ price: { id: plan.stripePrice }, quantity: 1, current_period_end: trialEnd }] } };
   const secret = "whsec_offline_fixture";
   const provider = stripeLive({ key: "rk_live_offline_fixture", secret, origin: "https://billing.suncoast.systems", store }, {
     webhooks: new Stripe("sk_test_offline_fixture").webhooks,
@@ -139,7 +139,24 @@ test("a signed production trial provisions one workspace, grants both groups and
   await run();
   assert.deepEqual(calls, ["workspace", ...plan.groups, "welcome"]);
 
-  store.applySubscription(order.id, "sub_fixture", false, false, { canceled: true });
+  assert.match(view(), /Access continues through the end of the trial/);
+  subscription.cancel_at = subscription.trial_end;
+  subscription.cancellation_details = { reason: "cancellation_requested" };
+  subscription.canceled_at = Math.floor(now / 1000);
+  await provider.handleEvent({ id: "evt_trial_scheduled", livemode: true, type: "customer.subscription.updated", data: {
+    object: { ...subscription, id: checkout.subscription }, previous_attributes: { cancel_at: null },
+  } });
+  assert.equal(store.get(order.id).state, "active");
+  assert.equal(store.terms(order.id).cancel_at, subscription.trial_end);
+  assert.equal(progress().status, "ready");
+  assert.match(view(), /Access ends .*Cancellation scheduled/s);
+  assert.doesNotMatch(view(), /Access continues through the end of the trial/);
+  assert.ok(!store.commands(order.id).some(command => command.action === "revoke_group"));
+
+  subscription.status = "canceled";
+  await provider.handleEvent({ id: "evt_trial_ended", livemode: true, type: "customer.subscription.deleted", data: {
+    object: { id: checkout.subscription },
+  } });
   await runGroups();
   await runGroups();
   await run();

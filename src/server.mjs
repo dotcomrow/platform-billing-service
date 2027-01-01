@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 import { createReadStream, existsSync } from "node:fs";
 import { readCatalog, validAppKey } from "./catalog.mjs";
 import { directusCatalog } from "./directus-catalog.mjs";
-import { stripeLive, stripeSandbox } from "./checkout.mjs";
+import { stripeLive, stripePortalOrigin, stripeSandbox } from "./checkout.mjs";
 import { googleGroupGrantWorker, matchesSignalGroupRules, signalMembershipClient } from "./google-group-grants.mjs";
 import { createIdentity } from "./identity.mjs";
 import { previewEmailReader } from "./preview-emails.mjs";
@@ -101,6 +101,8 @@ const identity = await createIdentity({ sandbox, authenticate: sandbox || liveTr
 const formDestinations = sandbox
   ? `'self' ${new URL(settings.OIDC_ISSUER).origin} https://accounts.google.com ${providers.origins.join(" ")}`
   : "'self'";
+const contentSecurityPolicy = destinations =>
+  `default-src 'none'; style-src 'self'; img-src 'self' https:; form-action ${destinations}; base-uri 'none'; frame-ancestors 'none'`;
 const files = new Map([
   ["/assets/billing.css", [new URL("../assets/billing.css", import.meta.url), "text/css; charset=utf-8"]],
   ["/assets/research.jpg", [new URL("../../research-evidence-verified.jpg", import.meta.url), "image/jpeg"]],
@@ -147,8 +149,7 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
   response.setHeader("Cache-Control", "no-store");
   response.setHeader("X-Content-Type-Options", "nosniff");
   response.setHeader("Referrer-Policy", "same-origin");
-  response.setHeader("Content-Security-Policy",
-    `default-src 'none'; style-src 'self'; img-src 'self' https:; form-action ${formDestinations}; base-uri 'none'; frame-ancestors 'none'`);
+  response.setHeader("Content-Security-Policy", contentSecurityPolicy(formDestinations));
 
   const method = request.method;
   const context = { sandbox, live, person: null, home, accountUrl: accountTransactionsUrl ?? accountUrl, providers };
@@ -260,11 +261,18 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
     }
     if (live) {
       if (!liveTransactions) return response.writeHead(404).end();
-      if (method === "HEAD" && path === "/transactions") {
-        response.setHeader("Vary", "Origin");
-        if (request.headers.origin !== accountUrl.origin) return response.writeHead(404).end();
-        response.setHeader("Access-Control-Allow-Origin", accountUrl.origin);
-        return response.writeHead(204).end();
+      if (path === "/transactions" && (method === "GET" || method === "HEAD")) {
+        // Some browsers apply form-action to the Stripe redirect after the portal POST.
+        response.setHeader("Content-Security-Policy", contentSecurityPolicy(`'self' ${stripePortalOrigin}`));
+        if (method === "HEAD") {
+          response.setHeader("Vary", "Origin");
+          if (request.headers.origin !== accountUrl.origin) return response.writeHead(404).end();
+          response.setHeader("Access-Control-Allow-Origin", accountUrl.origin);
+          return response.writeHead(204).end();
+        }
+        const person = await identity.current(request);
+        if (!person?.account) return redirect(response, await identity.begin(request, response, "/transactions"));
+        return html(response, transactionsPage(store.transactions(person.account), store.terms, context));
       }
       if (method === "GET" && path === "/assets/billing.css") {
         const [file, type] = files.get(path);
@@ -279,11 +287,6 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
           return problem("Sign-in could not be completed", "Open Transactions and sign in to your Suncoast account again.", 401);
         }
         return redirect(response, "/transactions");
-      }
-      if (method === "GET" && path === "/transactions") {
-        const person = await identity.current(request);
-        if (!person?.account) return redirect(response, await identity.begin(request, response, "/transactions"));
-        return html(response, transactionsPage(store.transactions(person.account), store.terms, context));
       }
       if (method === "POST" && path === "/transactions/portal") {
         if (request.headers.origin !== origin) return response.writeHead(403).end();

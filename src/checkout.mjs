@@ -25,6 +25,8 @@ function requestedTrialCancellation(event) {
   return scheduledDate || scheduledPeriodEnd ? object : null;
 }
 
+export const stripePortalOrigin = "https://billing.stripe.com";
+
 export function stripeSandbox(options, client) {
   return stripeAdapter(options, false, client);
 }
@@ -235,7 +237,7 @@ function stripeAdapter({ key, secret, origin, store, getPortalConfiguration, sig
   return {
     id: provider,
     label: "Stripe",
-    origins: ["https://checkout.stripe.com", "https://billing.stripe.com"],
+    origins: ["https://checkout.stripe.com", stripePortalOrigin],
     checkout,
     portal,
     cancel: order => portal(order, true),

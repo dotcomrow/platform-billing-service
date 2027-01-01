@@ -27,13 +27,19 @@ async function localPort() {
   return port;
 }
 
-function status(port, path, { method = "GET", body, signature, contentType = "application/json", requestOrigin } = {}) {
+function status(port, path, { method = "GET", body, signature, contentType = "application/json", requestOrigin, formAction } = {}) {
   return new Promise((resolve, reject) => {
     const headers = { Host: host, ...(requestOrigin ? { Origin: requestOrigin } : {}),
       ...(signature ? { "Stripe-Signature": signature } : {}),
       ...(body !== undefined ? { "Content-Type": contentType, "Content-Length": Buffer.byteLength(body) } : {}) };
     const accept = response => {
       response.resume();
+      if (formAction) {
+        const policy = response.headers["content-security-policy"];
+        if (policy?.split("; ").find(directive => directive.startsWith("form-action ")) !== formAction) {
+          return reject(new Error(`Unexpected form-action policy on ${path}: ${policy}`));
+        }
+      }
       resolve(response.statusCode);
     };
     const options = { hostname: "127.0.0.1", port, path, method, headers };
@@ -80,8 +86,10 @@ test("production exposes health and signed live Stripe events while keeping enro
     });
   });
 
-  assert.equal(await status(port, "/healthz"), 200);
-  assert.equal(await status(port, "/transactions", { method: "HEAD", requestOrigin: "https://auth.suncoast.systems" }), 204);
+  assert.equal(await status(port, "/healthz", { formAction: "form-action 'self'" }), 200);
+  assert.equal(await status(port, "/transactions", {
+    method: "HEAD", requestOrigin: "https://auth.suncoast.systems", formAction: "form-action 'self' https://billing.stripe.com",
+  }), 204);
   assert.equal(await status(port, "/transactions", { method: "HEAD", requestOrigin: "https://unrelated.example.test" }), 404);
   assert.equal(await status(port, "/transactions/portal", { method: "POST", requestOrigin: "https://unrelated.example.test" }), 403);
   assert.equal(await status(port, "/auth/callback"), 401);

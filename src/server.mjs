@@ -7,7 +7,7 @@ import { stripeLive, stripePortalOrigin, stripeSandbox } from "./checkout.mjs";
 import { googleGroupGrantWorker, matchesSignalGroupRules, signalMembershipClient } from "./google-group-grants.mjs";
 import { createIdentity } from "./identity.mjs";
 import { parsePreviewEmails, previewEmailReader } from "./preview-emails.mjs";
-import { acceptsProductionOffer, eligibleProductionBuyer, productionFulfillment } from "./production-enrollment.mjs";
+import { acceptsProductionOffer, eligibleProductionBuyer, productionCheckoutProgress, productionFulfillment } from "./production-enrollment.mjs";
 import { billingProviders } from "./providers.mjs";
 import { openStore } from "./store.mjs";
 import { accountTransactionsLocation, platformAppUrl, signalHandoff } from "./signal-handoff.mjs";
@@ -133,9 +133,13 @@ const files = new Map([
   ["/assets/research.jpg", [new URL("../../research-evidence-verified.jpg", import.meta.url), "image/jpeg"]],
 ]);
 
-function productionTransactionsPath(appReturnUrl, enroll = false) {
+function productionTransactionsPath(appReturnUrl, enroll = false, checkoutOrder = null) {
   const url = new URL("/transactions", origin);
   if (enroll) url.searchParams.set("enroll", "1");
+  if (checkoutOrder !== null) {
+    url.searchParams.set("return", "checkout");
+    if (checkoutOrder) url.searchParams.set("order", checkoutOrder);
+  }
   if (appReturnUrl) url.searchParams.set("referrer_uri", appReturnUrl);
   return url.pathname + url.search;
 }
@@ -328,9 +332,15 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
         }
         const appReturnUrl = platformAppUrl(url.searchParams.get("referrer_uri"));
         const enroll = url.searchParams.get("enroll") === "1";
-        const transactionsPath = productionTransactionsPath(appReturnUrl, enroll);
+        const checkoutOrder = url.searchParams.get("return") === "checkout" ? url.searchParams.get("order") ?? "" : null;
+        const transactionsPath = productionTransactionsPath(appReturnUrl, enroll, checkoutOrder);
         const person = await identity.current(request);
         if (!person?.account) return redirect(response, await identity.begin(request, response, transactionsPath));
+        let checkoutProgress;
+        if (checkoutOrder !== null) {
+          const order = checkoutOrder ? store.get(checkoutOrder) : store.open(person.account, productionAppKey);
+          if (order?.account === person.account) checkoutProgress = productionCheckoutProgress(order, store.commands);
+        }
         let enrollment;
         if (await approvedProductionBuyer(person, enroll)) {
           try { enrollment = await openProductionEnrollment(person); }
@@ -339,7 +349,7 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
         if (enrollment) response.setHeader("Content-Security-Policy",
           contentSecurityPolicy(`'self' ${stripePortalOrigin} https://checkout.stripe.com`));
         return html(response, transactionsPage(store.transactions(person.account), store.terms, {
-          ...context, home: transactionsPath, appReturnUrl, enrollment,
+          ...context, home: transactionsPath, appReturnUrl, enrollment, checkoutProgress,
           accountUrl: accountTransactionsLocation(accountUrl, undefined, appReturnUrl),
         }));
       }

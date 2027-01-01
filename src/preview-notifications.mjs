@@ -16,7 +16,7 @@ export function previewNotificationWorker({ store, origin, readPreviewEmails, re
     let command;
     try {
       const timestamp = now();
-      command = store.pendingPreviewOnboarding(timestamp, signalPreviewOnboardingKey, previewWorkspaceHandlers.provision, storage, access) ??
+      command = store.pendingOnboarding(timestamp, signalPreviewOnboardingKey, previewWorkspaceHandlers.provision, storage, access, "preview") ??
         store.pendingPreviewCancellationEmail(timestamp, signalPreviewCancellationKey, previewWorkspaceHandlers.cleanup, storage, access);
       if (!command) return;
       const email = command.email.trim().toLowerCase();

@@ -37,10 +37,10 @@ spec:
         - serviceName: platform-billing-production
           servicePort: 4311
           resolveGranularity: service
-    - name: billing-production-customer-portal
+    - name: billing-production-transaction-actions
       match:
         hosts: [billing.suncoast.systems]
-        paths: [/transactions/portal]
+        paths: [/transactions/portal, /transactions/enroll]
         methods: [POST]
       plugins:
         - name: client-control

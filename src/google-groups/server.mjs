@@ -8,4 +8,9 @@ const server = createMembershipService({
   readPreviewEmails: () => readFile("/vault/secrets/preview-emails", "utf8"),
 });
 server.listen(8080, "0.0.0.0");
-process.on("SIGTERM", () => server.close());
+const productionServer = createMembershipService({ directory, channel: "prod" });
+productionServer.listen(8085, "0.0.0.0");
+process.on("SIGTERM", () => {
+  server.close();
+  productionServer.close();
+});

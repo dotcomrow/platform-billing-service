@@ -3,10 +3,6 @@ import { signalGroups } from "../google-group-grants.mjs";
 import { validMembershipReceipt } from "./directory.mjs";
 import { parsePreviewEmails } from "../preview-emails.mjs";
 
-const previewGroups = new Set(signalGroups("preview"));
-const previewCheck = "/v1/signal/preview/check";
-const previewGrant = "/v1/signal/preview/memberships";
-const previewRevoke = "/v1/signal/preview/revoke";
 const emailPattern = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 function respond(response, status, payload) {
@@ -31,20 +27,28 @@ async function readInput(request) {
   }
 }
 
-export function createMembershipService({ directory, readPreviewEmails }) {
+export function createMembershipService({ directory, readPreviewEmails, channel = "preview" }) {
+  const groups = new Set(signalGroups(channel));
+  if (groups.size !== 2 || (channel === "preview" && typeof readPreviewEmails !== "function")) {
+    throw new Error("Configure the Google Groups release channel.");
+  }
+  const prefix = `/v1/signal/${channel === "prod" ? "production" : "preview"}`;
+  const check = prefix + "/check";
+  const grant = prefix + "/memberships";
+  const revoke = prefix + "/revoke";
   // The Linkerd Server policy authenticates the calling workload before requests reach this port.
-  // Every preview operation also checks the target group and recipient here.
+  // Every operation checks the group, and Preview also checks its test allowlist.
   return createServer({ requestTimeout: 25_000, headersTimeout: 5000 }, async (request, response) => {
     if (request.method === "GET" && request.url === "/healthz") {
       return respond(response, 200, { ok: true });
     }
-    if (request.method !== "POST" || ![previewCheck, previewGrant, previewRevoke].includes(request.url)) {
+    if (request.method !== "POST" || ![check, grant, revoke].includes(request.url)) {
       return respond(response, 404, { error: "not_found" });
     }
     try {
       const input = await readInput(request);
-      const isGrant = request.url === previewGrant;
-      const isRevoke = request.url === previewRevoke;
+      const isGrant = request.url === grant;
+      const isRevoke = request.url === revoke;
       const keys = Object.keys(input ?? {}).sort().join(",");
       const expectedKeys = isRevoke ? "email,group,receipt" : isGrant ? "email,group" : "email";
       if (keys !== expectedKeys || (isRevoke && !validMembershipReceipt(input.receipt)) ||
@@ -52,9 +56,9 @@ export function createMembershipService({ directory, readPreviewEmails }) {
         return respond(response, 400, { error: "invalid_membership_request" });
       }
       const email = input.email.toLowerCase();
-      const allowed = parsePreviewEmails(await readPreviewEmails());
-      if (!allowed.has(email) || ((isGrant || isRevoke) && !previewGroups.has(input.group))) {
-        return respond(response, 403, { error: "preview_membership_forbidden" });
+      const allowed = channel === "prod" || parsePreviewEmails(await readPreviewEmails()).has(email);
+      if (!allowed || ((isGrant || isRevoke) && !groups.has(input.group))) {
+        return respond(response, 403, { error: channel === "preview" ? "preview_membership_forbidden" : "membership_forbidden" });
       }
       if (isGrant) {
         const receipt = await directory.ensureMember(input.group, email);
@@ -64,10 +68,10 @@ export function createMembershipService({ directory, readPreviewEmails }) {
         const result = await directory.removeOwnedMember(input.group, email, input.receipt);
         return respond(response, 200, { result });
       }
-      await Promise.all([...previewGroups].map(group => directory.checkGroup(group)));
+      await Promise.all([...groups].map(group => directory.checkGroup(group)));
       return respond(response, 200, { result: "ready" });
     } catch {
-      console.warn("Preview Google Groups request could not be completed.");
+      console.warn("Google Groups request could not be completed.");
       return respond(response, 503, { error: "google_groups_unavailable" });
     }
   });

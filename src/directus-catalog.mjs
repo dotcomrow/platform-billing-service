@@ -9,7 +9,7 @@ const meshOrigin = "http://directus-service.directus.svc.cluster.local:8055";
 
 export function directusCatalog({ baseUrl, token, tokenFile, sandbox, channel = sandbox ? "preview" : undefined }, request = fetch) {
   const base = new URL(baseUrl);
-  const trustedTransport = base.protocol === "https:" || (sandbox === true && base.origin === meshOrigin);
+  const trustedTransport = base.protocol === "https:" || (base.origin === meshOrigin && (sandbox === true || channel === "prod"));
   if (!trustedTransport || base.username || base.password || base.pathname !== "/" ||
       base.hash || base.search || (!tokenFile && !token)) throw new Error("Configure a trusted Directus origin and scoped billing reader token.");
 

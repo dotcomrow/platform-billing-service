@@ -182,6 +182,7 @@ test("Cloud Identity records creation, removes only the matching regular member,
   const receipt = { name: "groups/group_fixture/memberships/billing_fixture", createTime: "2026-12-13T00:00:00Z" };
   let member;
   let productionAccess = false;
+  let previewAccess = false;
   let writes = 0;
   let deletes = 0;
   const directory = googleDirectory({ getAccessToken: async () => ({ token: "fixture" }) },
@@ -189,9 +190,16 @@ test("Cloud Identity records creation, removes only the matching regular member,
       assert.equal(url.origin, "https://cloudidentity.googleapis.com");
       assert.equal(options.redirect, "error");
       switch (url.pathname) {
-        case "/v1/groups:lookup":
-          return Response.json({ name: url.searchParams.get("groupKey.id") === "research_application_users@suncoast.systems"
-            ? "groups/prod_fixture" : "groups/group_fixture" });
+        case "/v1/groups:lookup": {
+          const group = url.searchParams.get("groupKey.id");
+          const names = {
+            "research_application_users@suncoast.systems": "groups/prod_fixture",
+            "suncoast-research-preview-testers@suncoast.systems": "groups/preview_fixture",
+          };
+          return Response.json({ name: names[group] ?? "groups/group_fixture" });
+        }
+        case "/v1/groups/preview_fixture/memberships":
+          return Response.json({ memberships: previewAccess ? [member] : [] });
         case "/v1/groups/prod_fixture/memberships":
           return Response.json({ memberships: productionAccess ? [member] : [] });
         case "/v1/groups/group_fixture/memberships":
@@ -223,6 +231,9 @@ test("Cloud Identity records creation, removes only the matching regular member,
   productionAccess = true;
   assert.equal(await directory.removeOwnedMember(plan.groups[0], email, receipt), "preserved");
   productionAccess = false;
+  previewAccess = true;
+  assert.equal(await directory.removeOwnedMember(plan.groups[0], email, receipt), "preserved");
+  previewAccess = false;
   assert.equal(await directory.removeOwnedMember(plan.groups[0], email, { ...receipt, createTime: "2026-12-12T00:00:00Z" }), "preserved");
   member.roles = [{ name: "MEMBER" }, { name: "MANAGER" }];
   assert.equal(await directory.removeOwnedMember(plan.groups[0], email, receipt), "preserved");

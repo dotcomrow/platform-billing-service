@@ -22,12 +22,14 @@ export function matchesSignalGroupRules(plan, channel) {
       rule.action === "run_app_handler" && rule.target === target && !Object.keys(rule.inputs ?? {}).length)));
 }
 
-export function signalMembershipClient(origin, request = fetch) {
-  if (origin !== "http://platform-google-groups.platform-google-groups.svc.cluster.local:8080") {
+export function signalMembershipClient(origin, request = fetch, channel = "preview") {
+  const port = channel === "prod" ? 8085 : 8080;
+  const path = channel === "prod" ? "production" : "preview";
+  if (origin !== `http://platform-google-groups.platform-google-groups.svc.cluster.local:${port}`) {
     throw new Error("Configure the private platform Google Groups service.");
   }
   async function call(action, body, ...expected) {
-    const response = await request(new URL(`/v1/signal/preview/${action}`, origin), {
+    const response = await request(new URL(`/v1/signal/${path}/${action}`, origin), {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -50,7 +52,7 @@ export function signalMembershipClient(origin, request = fetch) {
 
 export function googleGroupGrantWorker({ store, ensureMember, removeOwnedMember, channel, readPreviewEmails, now = Date.now }) {
   const [storage, access] = signalGroups(channel);
-  if (!storage || !access || typeof readPreviewEmails !== "function") throw new Error("Configure a scoped Google Groups worker.");
+  if (!storage || !access || (channel === "preview" && typeof readPreviewEmails !== "function")) throw new Error("Configure a scoped Google Groups worker.");
   let busy = false;
   return async function run() {
     if (busy) return;
@@ -61,8 +63,8 @@ export function googleGroupGrantWorker({ store, ensureMember, removeOwnedMember,
         store.pendingGoogleGroupGrant(now(), channel, storage, access, previewWorkspaceHandlers.provision);
       if (!command) return;
       const email = command.email.trim().toLowerCase();
-      const allowedEmails = await readPreviewEmails();
-      if (!allowedEmails.has(email) || !/^google:[A-Za-z0-9_-]{1,128}$/.test(command.principal ?? "")) {
+      const allowed = channel === "prod" || (await readPreviewEmails()).has(email);
+      if (!allowed || !/^google:[A-Za-z0-9_-]{1,128}$/.test(command.principal ?? "")) {
         store.completeFulfillmentCommand(command, "rejected");
         return;
       }

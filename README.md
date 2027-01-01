@@ -194,5 +194,27 @@ existing Stripe Workbench destination for `https://billing.suncoast.systems/webh
 verify successful delivery of a signed event before inviting the first tester.
 The live destination uses the Checkout and subscription events listed above,
 plus `invoice.paid` and `invoice.payment_failed` to reconcile existing orders.
-Keep the Directus Production offer in draft until verified identity, workspace,
-Google Group and notification provisioning are ready for private enrollment.
+### Private production enrollment
+
+Public signup and checkout URLs stay closed. Production Transactions can show
+a private trial button to verified Google identities listed in the
+`platform-billing-production-test-emails` secret. The production catalog reader
+loads the selected plan and current app URL from Directus. An absent or empty
+allowlist disables new private checkouts. Orders that already started can
+finish fulfillment after the list is cleared.
+
+Deploy the production workspace and notification listeners and the scoped
+Vault policy first. After merging this repository, publish both Billing
+workflow targets from `prod`: `preview` updates the shared Google Groups
+image and `production` updates the live Billing image. Verify all four services
+and the two projected secrets before publishing the production offer in Directus.
+Keep the public product CTA disabled. The offer must request workspace creation,
+the exact Signal plan groups, and the production welcome email on access start.
+
+A verified Stripe event starts fulfillment. The order first gets a workspace
+and its storage and app access grants, then uses the shared notification
+scheduler to send `signal.production.onboarding` once. Inspect the specific
+test order, both Google memberships, Signal's workspace list, and the email
+delivery record after the tester completes Checkout. Cancellation preserves
+production workspace data and only removes memberships Billing can prove it
+owns and that another environment does not need.

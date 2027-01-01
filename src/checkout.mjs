@@ -56,9 +56,10 @@ function stripeAdapter({ key, secret, origin, store, getPortalConfiguration, sig
 
   async function checkout(order) {
     assertProvider(order);
+    const returnPath = live ? "/transactions" : "/profile";
     if (order.checkout) {
       const existing = await stripe.checkout.sessions.retrieve(order.checkout);
-      return existing.status === "open" && existing.url ? existing.url : `${origin}/profile`;
+      return existing.status === "open" && existing.url ? existing.url : `${origin}${returnPath}`;
     }
     await validPortalConfiguration();
     const plan = JSON.parse(order.snapshot);
@@ -84,8 +85,8 @@ function stripeAdapter({ key, secret, origin, store, getPortalConfiguration, sig
       line_items: [{ price: offerFor(plan, provider), quantity: 1 }],
       client_reference_id: order.id,
       metadata: { suncoast_order: order.id },
-      success_url: `${origin}/profile?return=checkout`,
-      cancel_url: productUrl ?? `${origin}/signup/${order.app}`,
+      success_url: `${origin}${returnPath}?return=checkout`,
+      cancel_url: live ? `${origin}${returnPath}` : productUrl ?? `${origin}/signup/${order.app}`,
     }, { idempotencyKey: `suncoast-billing-checkout-${order.id}` });
     if (session.livemode !== live || !session.url) throw new Error("Stripe Checkout returned an invalid session for this billing mode.");
     store.setCheckout(order.id, session.id);

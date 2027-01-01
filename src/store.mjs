@@ -113,16 +113,16 @@ export function openStore(file, mode = "demo") {
       `${orders} WHERE account = ? AND app = ? AND state = 'ended' AND customer IS NOT NULL ORDER BY rowid DESC LIMIT 1`,
       "get", account, app,
     ),
-    pendingGoogleGroupGrant: (now, channel, storage, access, previewWorkspaceHandler) => sql(
+    pendingGoogleGroupGrant: (now, channel, storage, access, workspaceHandler) => sql(
       `SELECT c.order_id, c.event, c.action, c.target, o.email, o.principal, c.inputs IS NOT NULL AS attempted
        FROM fulfillment_commands c JOIN orders o ON o.id = c.order_id
-       WHERE o.app = 'research' AND o.plan = 'storage-1gb' AND o.confirmed = 1 AND o.state = 'active'
+       WHERE o.provider = 'stripe' AND o.confirmed = 1 AND o.state = 'active'
          AND json_extract(o.snapshot, '$.googleGroups') = ?
-         AND (? <> 'preview' OR EXISTS (
+         AND EXISTS (
            SELECT 1 FROM fulfillment_commands workspace
            WHERE workspace.order_id = c.order_id AND workspace.event = c.event
              AND workspace.action = 'run_app_handler' AND workspace.target = ? AND workspace.result = 'ready'
-         ))
+         )
          AND c.event = 'access_started' AND c.action = 'grant_group'
          AND c.result IS NULL AND c.retry_at <= ?
          AND NOT EXISTS (
@@ -135,7 +135,7 @@ export function openStore(file, mode = "demo") {
            WHERE prerequisite.order_id = c.order_id AND prerequisite.event = c.event
              AND prerequisite.action = c.action AND prerequisite.target = ? AND prerequisite.result = 'verified'
          )))
-       ORDER BY c.rowid LIMIT 1`, "get", channel, channel, previewWorkspaceHandler, now, storage, access, storage,
+       ORDER BY c.rowid LIMIT 1`, "get", channel, workspaceHandler, now, storage, access, storage,
     ),
     pendingGoogleGroupRevocation: (now, channel, storage, access) => sql(
       `SELECT c.order_id, c.event, c.action, c.target, o.email, o.principal,
@@ -145,7 +145,7 @@ export function openStore(file, mode = "demo") {
        LEFT JOIN fulfillment_commands grant_command ON grant_command.order_id = o.id
          AND grant_command.event = 'access_started' AND grant_command.action = 'grant_group'
          AND grant_command.target = c.target
-       WHERE o.app = 'research' AND o.plan = 'storage-1gb' AND o.confirmed = 1 AND o.state = 'ended'
+       WHERE o.provider = 'stripe' AND o.confirmed = 1 AND o.state = 'ended'
          AND json_extract(o.snapshot, '$.googleGroups') = ?
          AND c.event = 'subscription_canceled' AND c.action = 'revoke_group'
          AND c.result IS NULL AND c.retry_at <= ? AND c.target IN (?, ?)
@@ -176,11 +176,10 @@ export function openStore(file, mode = "demo") {
     ).map(({ inputs, result, ...command }) => ({
       ...command, ...(inputs === null ? {} : { inputs: JSON.parse(inputs) }), ...(result ? { result } : {}),
     })),
-    pendingPreviewOnboarding: (now, notificationKey, provisionHandler, storageGroup, accessGroup) => sql(
-      `SELECT c.order_id, c.event, c.action, c.target, c.inputs, o.email, o.principal
+    pendingOnboarding: (now, notificationKey, provisionHandler, storageGroup, accessGroup, channel) => sql(
+      `SELECT c.order_id, c.event, c.action, c.target, c.inputs, o.email, o.principal, o.app
        FROM fulfillment_commands c JOIN orders o ON o.id = c.order_id
-       WHERE o.app = 'research' AND o.plan = 'storage-1gb' AND o.provider = 'stripe'
-         AND o.confirmed = 1 AND o.state = 'active' AND json_extract(o.snapshot, '$.googleGroups') = 'preview'
+       WHERE o.provider = 'stripe' AND o.confirmed = 1 AND o.state = 'active' AND json_extract(o.snapshot, '$.googleGroups') = ?
          AND c.event = 'access_started' AND c.action = 'queue_notification' AND c.target = ?
          AND c.result IS NULL AND c.retry_at <= ?
          AND EXISTS (
@@ -193,7 +192,7 @@ export function openStore(file, mode = "demo") {
            WHERE grants.order_id = c.order_id AND grants.event = c.event AND grants.action = 'grant_group'
              AND grants.target IN (?, ?) AND grants.result = 'verified'
          )
-       ORDER BY c.rowid LIMIT 1`, "get", notificationKey, now, provisionHandler, storageGroup, accessGroup,
+       ORDER BY c.rowid LIMIT 1`, "get", channel, notificationKey, now, provisionHandler, storageGroup, accessGroup,
     ),
     pendingPreviewCancellationEmail: (now, notificationKey, cleanupHandler, storageGroup, accessGroup) => sql(
       `SELECT c.order_id, c.event, c.action, c.target, c.inputs, o.email, o.principal
@@ -214,14 +213,15 @@ export function openStore(file, mode = "demo") {
          )
        ORDER BY c.rowid LIMIT 1`, "get", notificationKey, now, cleanupHandler, storageGroup, accessGroup,
     ),
-    pendingWorkspaceCommand: (now, provisionHandler, cleanupHandler) => sql(
+    pendingWorkspaceCommand: (now, provisionHandler, cleanupHandler, channel = null) => sql(
       `SELECT c.order_id, c.event, c.action, c.target, c.inputs, o.principal, o.state
        FROM fulfillment_commands c JOIN orders o ON o.id = c.order_id
        WHERE o.app = 'research' AND o.provider = 'stripe' AND o.confirmed = 1 AND c.action = 'run_app_handler'
          AND c.result IS NULL AND c.retry_at <= ?
+         AND (? IS NULL OR json_extract(o.snapshot, '$.googleGroups') = ?)
          AND ((c.event = 'access_started' AND c.target = ?) OR (c.event = 'subscription_canceled' AND c.target = ?))
        ORDER BY c.rowid LIMIT 1`,
-      "get", now, provisionHandler, cleanupHandler,
+      "get", now, channel, channel, provisionHandler, cleanupHandler,
     ),
     completeFulfillmentCommand: (command, result) => sql(
       `UPDATE fulfillment_commands SET result = ? WHERE order_id = ? AND event = ?
@@ -263,7 +263,7 @@ export function openStore(file, mode = "demo") {
         if (snapshot.fulfillmentRules && order.confirmed && !active && terms?.canceled === true &&
             ["active", "ended"].includes(order.state)) {
           recordCommands(order, snapshot, "subscription_canceled");
-          if (order.app === "research" && order.plan === "storage-1gb" && snapshot.googleGroups === "preview") {
+          if (order.provider === "stripe" && ["preview", "prod"].includes(snapshot.googleGroups)) {
             sql(`INSERT OR IGNORE INTO fulfillment_commands (order_id, event, action, target)
               SELECT order_id, 'subscription_canceled', 'revoke_group', target
               FROM fulfillment_commands WHERE order_id = ? AND event = 'access_started' AND action = 'grant_group'`,

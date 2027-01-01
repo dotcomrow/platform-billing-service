@@ -1,11 +1,13 @@
 import { createServer } from "node:http";
 import { createReadStream, existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { readCatalog, validAppKey } from "./catalog.mjs";
 import { directusCatalog } from "./directus-catalog.mjs";
 import { stripeLive, stripePortalOrigin, stripeSandbox } from "./checkout.mjs";
 import { googleGroupGrantWorker, matchesSignalGroupRules, signalMembershipClient } from "./google-group-grants.mjs";
 import { createIdentity } from "./identity.mjs";
-import { previewEmailReader } from "./preview-emails.mjs";
+import { parsePreviewEmails, previewEmailReader } from "./preview-emails.mjs";
+import { acceptsProductionOffer, eligibleProductionBuyer, productionFulfillment } from "./production-enrollment.mjs";
 import { billingProviders } from "./providers.mjs";
 import { openStore } from "./store.mjs";
 import { accountTransactionsLocation, platformAppUrl, signalHandoff } from "./signal-handoff.mjs";
@@ -83,6 +85,27 @@ if (notificationOrigin) {
 const portalConfiguration = settings.STRIPE_PORTAL_CONFIGURATION_ID;
 if ((liveTransactions || portalConfiguration) && !/^bpc_[A-Za-z0-9]+$/.test(portalConfiguration ?? "")) {
   throw new Error("Use a Stripe Customer Portal configuration ID.");
+}
+const productionAppKey = settings.BILLING_PRODUCTION_TEST_APP;
+const productionPlanKey = settings.BILLING_PRODUCTION_TEST_PLAN;
+const productionCms = live && settings.BILLING_DIRECTUS_URL && settings.BILLING_DIRECTUS_TOKEN_FILE
+  ? directusCatalog({ baseUrl: settings.BILLING_DIRECTUS_URL, tokenFile: settings.BILLING_DIRECTUS_TOKEN_FILE,
+    sandbox: false, channel: "prod" })
+  : null;
+const productionMembership = live && settings.BILLING_PRODUCTION_GOOGLE_GROUPS_ORIGIN
+  ? signalMembershipClient(settings.BILLING_PRODUCTION_GOOGLE_GROUPS_ORIGIN, fetch, "prod")
+  : null;
+const privateEnrollment = liveTransactions && productionCms && productionMembership &&
+  validAppKey(productionAppKey) && validAppKey(productionPlanKey) && Boolean(settings.BILLING_PRODUCTION_TEST_EMAILS_FILE);
+const getProductionApp = async key => (await productionCms.catalog(key)).get(key);
+if (productionCms && productionMembership) {
+  const runFulfillment = productionFulfillment({ store, getApp: getProductionApp });
+  const runGrants = googleGroupGrantWorker({
+    store, channel: "prod", ensureMember: productionMembership.ensureMember,
+    removeOwnedMember: productionMembership.removeOwnedMember,
+  });
+  setInterval(() => void runFulfillment(), 4000).unref();
+  setInterval(() => void runGrants(), 4000).unref();
 }
 const checkoutProvider = settings.BILLING_CHECKOUT_PROVIDER ?? "stripe";
 const adapters = [];
@@ -215,6 +238,26 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
     return redirectForProvider(response, provider, await provider.checkout(order));
   }
 
+  async function approvedProductionBuyer(person) {
+    if (!privateEnrollment || !person?.account) return false;
+    try {
+      return eligibleProductionBuyer(person, parsePreviewEmails(await readFile(settings.BILLING_PRODUCTION_TEST_EMAILS_FILE, "utf8")));
+    } catch (error) {
+      if (error.code !== "ENOENT") console.warn("Could not read the private production enrollment allowlist.");
+      return false;
+    }
+  }
+
+  async function openPrivateEnrollment(person) {
+    const app = await getProductionApp(productionAppKey);
+    const plan = app?.plans.get(productionPlanKey);
+    if (!acceptsProductionOffer(app, plan) || !providers.available(plan)) return null;
+    const order = store.open(person.account, productionAppKey);
+    if (order && (order.state !== "pending" || order.plan !== productionPlanKey ||
+        JSON.parse(order.snapshot).googleGroups !== "prod")) return null;
+    return { app, plan, order };
+  }
+
   async function openTransactions(buyer, action, appKey) {
     const cancel = action === "cancel";
     const active = store.open(buyer.account, appKey);
@@ -281,8 +324,15 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
         const transactionsPath = productionTransactionsPath(appReturnUrl);
         const person = await identity.current(request);
         if (!person?.account) return redirect(response, await identity.begin(request, response, transactionsPath));
+        let enrollment;
+        if (await approvedProductionBuyer(person)) {
+          try { enrollment = await openPrivateEnrollment(person); }
+          catch { console.warn("Could not read the private production offer."); }
+        }
+        if (enrollment) response.setHeader("Content-Security-Policy",
+          contentSecurityPolicy(`'self' ${stripePortalOrigin} https://checkout.stripe.com`));
         return html(response, transactionsPage(store.transactions(person.account), store.terms, {
-          ...context, home: transactionsPath, appReturnUrl,
+          ...context, home: transactionsPath, appReturnUrl, enrollment,
           accountUrl: accountTransactionsLocation(accountUrl, undefined, appReturnUrl),
         }));
       }
@@ -299,6 +349,21 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
         } catch {
           return problem("Sign-in could not be completed", "Open Transactions and sign in to your Suncoast account again.", 401);
         }
+      }
+      if (method === "POST" && path === "/transactions/enroll") {
+        if (!privateEnrollment) return response.writeHead(404).end();
+        if (request.headers.origin !== origin) return response.writeHead(403).end();
+        const person = await identity.current(request);
+        if (!await approvedProductionBuyer(person)) return response.writeHead(404).end();
+        const available = await openPrivateEnrollment(person);
+        if (!available) return redirect(response, "/transactions");
+        const { app, plan } = available;
+        await productionMembership.checkBuyer(person.email);
+        const order = available.order ?? store.reserve(person, app, { ...plan, googleGroups: "prod" }, providers.checkout.id);
+        if (order.state !== "pending" || order.plan !== plan.key ||
+            JSON.parse(order.snapshot).googleGroups !== "prod") return redirect(response, "/transactions");
+        const provider = providers.forOrder(order);
+        return redirectForProvider(response, provider, await provider.checkout(order));
       }
       if (method === "POST" && path === "/transactions/portal") {
         if (request.headers.origin !== origin) return response.writeHead(403).end();

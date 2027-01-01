@@ -1,0 +1,124 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+import Stripe from "stripe";
+import { stripeLive } from "../src/checkout.mjs";
+import { googleGroupGrantWorker, signalGroups } from "../src/google-group-grants.mjs";
+import { acceptsProductionOffer, eligibleProductionBuyer, productionFulfillment, productionWelcomeKey } from "../src/production-enrollment.mjs";
+import { openStore } from "../src/store.mjs";
+
+const email = "fresh@example.test";
+const person = { account: "test-account", email, principal: "google:fixture" };
+const app = { key: "research", name: "Signal", managedAppUrl: true, appUrl: "https://signal.suncoast.systems/" };
+const plan = {
+  key: "storage-1gb",
+  stripePrice: "price_fixture",
+  trialDays: 30,
+  googleGroups: "prod",
+  groups: signalGroups("prod"),
+  fulfillmentRules: [
+    { event: "access_started", action: "run_app_handler", target: "signal.provision-workspace" },
+    { event: "access_started", action: "grant_plan_groups" },
+    { event: "access_started", action: "queue_notification", target: productionWelcomeKey },
+  ],
+};
+
+test("private enrollment requires the approved Google identity and a complete managed production offer", () => {
+  const emails = new Set([email]);
+  assert.equal(eligibleProductionBuyer(person, emails), true);
+  assert.equal(eligibleProductionBuyer({ ...person, principal: "github:fixture" }, emails), false);
+  assert.equal(eligibleProductionBuyer(person, new Set()), false);
+  assert.equal(eligibleProductionBuyer(null, emails), false);
+  assert.equal(acceptsProductionOffer(app, plan), true);
+  assert.equal(acceptsProductionOffer({ ...app, managedAppUrl: false }, plan), false);
+  assert.equal(acceptsProductionOffer(app, { ...plan, groups: signalGroups("preview") }), false);
+  assert.equal(acceptsProductionOffer(app, { ...plan, fulfillmentRules: plan.fulfillmentRules.slice(0, 2) }), false);
+});
+
+test("a signed production trial provisions one workspace, grants both groups and queues one welcome", async () => {
+  const store = openStore(":memory:", "production");
+  const order = store.reserve(person, app, plan);
+  store.setCustomer(order.id, "cus_fixture");
+  store.setCheckout(order.id, "cs_live_fixture");
+  const calls = [];
+  let firstWorkspaceAttempt = true;
+  let now = Date.now();
+  const run = productionFulfillment({
+    store, getApp: async () => app, now: () => now,
+    request: async (url, options) => {
+      assert.equal(options.redirect, "error");
+      const input = JSON.parse(options.body);
+      if (url.port === "8083") {
+        assert.equal(url.pathname, `/v1/orders/${order.id}/workspace`);
+        assert.deepEqual(input, { principal: person.principal });
+        if (firstWorkspaceAttempt) {
+          firstWorkspaceAttempt = false;
+          return new Response(null, { status: 503 });
+        }
+        calls.push("workspace");
+        return Response.json({ result: "ready" });
+      }
+      assert.equal(url.port, "8084");
+      assert.equal(url.pathname, "/v1/signal/production/onboarding");
+      assert.deepEqual(input, { order_id: order.id, email, app_url: app.appUrl });
+      calls.push("welcome");
+      return Response.json({ ok: true, status: "scheduled", notification_request_id: "fixture" });
+    },
+  });
+  const runGroups = googleGroupGrantWorker({
+    store, channel: "prod", now: () => now,
+    ensureMember: async (group, to) => {
+      assert.equal(to, email);
+      calls.push(group);
+      return null;
+    },
+    removeOwnedMember: async () => assert.fail("Existing memberships must be preserved."),
+  });
+  await run();
+  await runGroups();
+  assert.deepEqual(calls, []);
+
+  const checkout = { id: "cs_live_fixture", customer: "cus_fixture", client_reference_id: order.id,
+    livemode: true, mode: "subscription", status: "complete", payment_method_collection: "always",
+    amount_total: 0, payment_status: "no_payment_required", subscription: "sub_fixture",
+    line_items: { data: [{ price: { id: plan.stripePrice }, quantity: 1 }] } };
+  const subscription = { customer: "cus_fixture", livemode: true, status: "trialing",
+    trial_end: Math.floor(Date.now() / 1000) + 3600,
+    items: { data: [{ price: { id: plan.stripePrice }, quantity: 1 }] } };
+  const secret = "whsec_offline_fixture";
+  const provider = stripeLive({ key: "rk_live_offline_fixture", secret, origin: "https://billing.suncoast.systems", store }, {
+    webhooks: new Stripe("sk_test_offline_fixture").webhooks,
+    checkout: { sessions: { retrieve: async () => checkout } },
+    subscriptions: { retrieve: async () => subscription },
+  });
+  const event = { id: "evt_fixture", object: "event", livemode: true, type: "checkout.session.completed",
+    data: { object: { id: checkout.id, metadata: { suncoast_order: order.id } } } };
+  const payload = JSON.stringify(event);
+  const signature = new Stripe("sk_test_offline_fixture").webhooks.generateTestHeaderString({ payload, secret });
+  const verified = provider.verifyWebhook(Buffer.from(payload), { "stripe-signature": signature });
+  await provider.handleEvent(verified);
+  await provider.handleEvent(verified);
+
+  await runGroups();
+  await run();
+  await runGroups();
+  assert.deepEqual(calls, []);
+  now += 31_000;
+  await run();
+  await runGroups();
+  await run();
+  assert.deepEqual(calls, ["workspace", plan.groups[0]]);
+  await runGroups();
+  await run();
+  await run();
+  assert.deepEqual(calls, ["workspace", ...plan.groups, "welcome"]);
+
+  store.applySubscription(order.id, "sub_fixture", false, false, { canceled: true });
+  await runGroups();
+  await runGroups();
+  await run();
+  assert.deepEqual(calls, ["workspace", ...plan.groups, "welcome"]);
+  const commands = store.commands(order.id);
+  assert.equal(commands.length, 6);
+  assert.deepEqual(commands.filter(command => command.action === "revoke_group").map(command => command.result),
+    ["preserved", "preserved"]);
+});

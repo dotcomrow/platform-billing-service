@@ -68,6 +68,18 @@ spec:
               value: 0.0.0.0
             - name: BILLING_DB
               value: /var/lib/billing/billing.sqlite
+            - name: BILLING_DIRECTUS_URL
+              value: http://directus-service.directus.svc.cluster.local:8055
+            - name: BILLING_DIRECTUS_TOKEN_FILE
+              value: /var/run/billing-catalog/token
+            - name: BILLING_PRODUCTION_TEST_APP
+              value: research
+            - name: BILLING_PRODUCTION_TEST_PLAN
+              value: storage-1gb
+            - name: BILLING_PRODUCTION_TEST_EMAILS_FILE
+              value: /var/run/billing-enrollment/emails
+            - name: BILLING_PRODUCTION_GOOGLE_GROUPS_ORIGIN
+              value: http://platform-google-groups.platform-google-groups.svc.cluster.local:8085
             - name: BILLING_ACCOUNT_URL
               value: https://auth.suncoast.systems/realms/external/account/
             - name: OIDC_ISSUER
@@ -114,7 +126,23 @@ spec:
           volumeMounts:
             - name: billing-data
               mountPath: /var/lib/billing
+            - name: billing-catalog
+              mountPath: /var/run/billing-catalog
+              readOnly: true
+            - name: billing-enrollment
+              mountPath: /var/run/billing-enrollment
+              readOnly: true
       volumes:
         - name: billing-data
           persistentVolumeClaim:
             claimName: platform-billing-production
+        - name: billing-catalog
+          secret:
+            secretName: platform-billing-production-catalog
+            optional: true
+            defaultMode: 0440
+        - name: billing-enrollment
+          secret:
+            secretName: platform-billing-production-enrollment
+            optional: true
+            defaultMode: 0440

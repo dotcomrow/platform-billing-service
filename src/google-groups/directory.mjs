@@ -1,3 +1,4 @@
+import { signalGroups } from "../google-group-grants.mjs";
 import { readFile } from "node:fs/promises";
 import { JWT } from "google-auth-library";
 
@@ -123,10 +124,14 @@ export function googleDirectory(auth, request = fetch) {
       if (!member) return "revoked";
       if (member.name !== receipt.name || member.createTime !== receipt.createTime ||
           !member.roles?.length || member.roles.some(role => role.name !== "MEMBER")) return "preserved";
-      // Storage is shared across channels. An independently active production
-      // membership also relies on it, even if the preview order first added it.
-      if (group === "suncoast-research-storage-1gb" &&
-          activeMember(await findMember(await membershipsPath("research_application_users"), email))) return "preserved";
+      const [storage, productionAccess] = signalGroups("prod");
+      const [, previewAccess] = signalGroups("preview");
+      // Storage is shared. Confirm both access groups are clear before removing a billing-owned member.
+      if (group === storage) {
+        for (const access of [productionAccess, previewAccess]) {
+          if (activeMember(await findMember(await membershipsPath(access), email))) return "preserved";
+        }
+      }
       const deleted = await call(receipt.name, undefined, undefined, "DELETE");
       if (!deleted.ok && deleted.status !== 404) throw new Error("Google Groups membership deletion failed.");
       if (deleted.ok && (await deleted.json()).error) throw new Error("Google Groups membership deletion failed.");

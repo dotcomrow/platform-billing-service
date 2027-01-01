@@ -93,6 +93,7 @@ test("production exposes health and signed live Stripe events while keeping enro
   assert.equal(await status(port, "/transactions", { method: "HEAD", requestOrigin: "https://unrelated.example.test" }), 404);
   assert.equal(await status(port, "/transactions/portal", { method: "POST", requestOrigin: "https://unrelated.example.test" }), 403);
   assert.equal(await status(port, "/auth/callback"), 401);
+  assert.equal(await status(port, "/transactions/enroll", { method: "POST", requestOrigin: origin }), 404);
   assert.equal(await status(port, "/signup/research?start=1"), 404);
   assert.equal(await status(port, "/checkout/research/storage-1gb"), 404);
   assert.equal(await status(port, "/apps/research/checkout/storage-1gb", { method: "POST" }), 404);

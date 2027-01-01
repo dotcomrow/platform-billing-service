@@ -4,4 +4,5 @@ namespace: platform-google-groups
 resources:
   - workload.yaml
   - authorization.yaml
+  - production-authorization.yaml
   - registry.yaml

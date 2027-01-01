@@ -239,7 +239,7 @@ test("production settings have an independent record and sandbox cannot use it",
   assert.equal(await production.portalConfiguration("https://billing.suncoast.systems"), "bpc_liveConfiguration");
 });
 
-test("sandbox Directus reader accepts only the expected service for meshed HTTP", async () => {
+test("Directus readers accept only the expected service for meshed HTTP", async () => {
   const baseUrl = "http://directus-service.directus.svc.cluster.local:8055";
   const token = "test-token";
   const auth = async (url, options) => {
@@ -250,6 +250,8 @@ test("sandbox Directus reader accepts only the expected service for meshed HTTP"
   };
   const cms = directusCatalog({ baseUrl, token, sandbox: true }, auth);
   assert.equal((await cms.catalog()).size, 0);
+  const production = directusCatalog({ baseUrl, token, sandbox: false, channel: "prod" }, auth);
+  assert.equal((await production.catalog()).size, 0);
   assert.throws(() => directusCatalog({ baseUrl, token, sandbox: false }), /trusted Directus origin/);
   assert.throws(() => directusCatalog({ baseUrl: "http://cms.invalid", token, sandbox: true }),
     /trusted Directus origin/);

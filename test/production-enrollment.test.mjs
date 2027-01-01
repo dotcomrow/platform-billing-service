@@ -3,15 +3,20 @@ import test from "node:test";
 import Stripe from "stripe";
 import { stripeLive } from "../src/checkout.mjs";
 import { googleGroupGrantWorker, signalGroups } from "../src/google-group-grants.mjs";
-import { acceptsProductionOffer, eligibleProductionBuyer, productionFulfillment, productionWelcomeKey } from "../src/production-enrollment.mjs";
+import { acceptsProductionOffer, eligibleProductionBuyer, productionCheckoutProgress, productionFulfillment, productionWelcomeKey } from "../src/production-enrollment.mjs";
 import { openStore } from "../src/store.mjs";
+import { transactionsPage } from "../src/views.mjs";
 
 const email = "fresh@example.test";
 const person = { account: "test-account", email, principal: "google:fixture" };
 const app = { key: "research", name: "Signal", managedAppUrl: true, appUrl: "https://signal.suncoast.systems/" };
 const plan = {
   key: "storage-1gb",
+  name: "Signal 1 GB",
   stripePrice: "price_fixture",
+  minorAmount: 999,
+  interval: "month",
+  currency: "usd",
   trialDays: 30,
   googleGroups: "prod",
   groups: signalGroups("prod"),
@@ -48,6 +53,13 @@ test("a signed production trial provisions one workspace, grants both groups and
   const order = store.reserve(person, app, plan);
   store.setCustomer(order.id, "cus_fixture");
   store.setCheckout(order.id, "cs_live_fixture");
+  const progress = () => productionCheckoutProgress(store.get(order.id), store.commands);
+  const view = () => transactionsPage(store.transactions(person.account), store.terms, {
+    home: `/transactions?return=checkout&order=${order.id}`, live: true, checkoutProgress: progress(),
+  });
+  assert.equal(progress().status, "confirming");
+  assert.match(view(), /We’re confirming your trial with Stripe/);
+  assert.doesNotMatch(view(), /No production subscriptions|Open Signal/);
   const calls = [];
   let firstWorkspaceAttempt = true;
   let now = Date.now();
@@ -106,6 +118,9 @@ test("a signed production trial provisions one workspace, grants both groups and
   const verified = provider.verifyWebhook(Buffer.from(payload), { "stripe-signature": signature });
   await provider.handleEvent(verified);
   await provider.handleEvent(verified);
+  assert.equal(progress().status, "preparing");
+  assert.match(view(), /Wait for that email before opening Signal/);
+  assert.doesNotMatch(view(), />Open Signal</);
 
   await runGroups();
   await run();
@@ -116,7 +131,10 @@ test("a signed production trial provisions one workspace, grants both groups and
   await runGroups();
   await run();
   assert.deepEqual(calls, ["workspace", plan.groups[0]]);
+  assert.equal(progress().status, "preparing");
   await runGroups();
+  assert.equal(progress().status, "ready");
+  assert.match(view(), /href="https:\/\/signal\.suncoast\.systems\/">Open Signal</);
   await run();
   await run();
   assert.deepEqual(calls, ["workspace", ...plan.groups, "welcome"]);
@@ -126,6 +144,7 @@ test("a signed production trial provisions one workspace, grants both groups and
   await runGroups();
   await run();
   assert.deepEqual(calls, ["workspace", ...plan.groups, "welcome"]);
+  assert.equal(progress(), null);
   const commands = store.commands(order.id);
   assert.equal(commands.length, 6);
   assert.deepEqual(commands.filter(command => command.action === "revoke_group").map(command => command.result),

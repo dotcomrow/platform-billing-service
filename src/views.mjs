@@ -31,6 +31,23 @@ export function layout(title, content, { sandbox, live, person, home, accountUrl
     <footer class="wrap footer">Suncoast Systems <span>${live ? "Subscriptions" : "Subscription preview"}</span></footer></body></html>`;
 }
 
+function checkoutNotice(progress, refreshPath) {
+  if (!progress) return "";
+  const app = e(progress.appName);
+  const wait = `We’ll email you when your workspace is ready. Wait for that email before opening ${app}. You can close this page.`;
+  const messages = {
+    confirming: ["We’re confirming your trial with Stripe", wait],
+    preparing: ["Your trial is confirmed", `We’re setting up your access and workspace. ${wait}`],
+    review: ["Your trial is confirmed", "Your workspace setup needs attention. Please contact support for help."],
+    ready: ["Your workspace is ready", `Sign in to ${app} with the Google account you used at checkout.`],
+  };
+  const [heading, copy] = messages[progress.status];
+  const action = progress.status === "ready" && progress.appUrl
+    ? `<a class="button" href="${e(progress.appUrl)}">Open ${app}</a>`
+    : `<a href="${e(refreshPath)}">Refresh setup status</a>`;
+  return `<section class="panel" aria-label="Trial setup"><h2>${heading}</h2><p>${copy}</p>${action}</section>`;
+}
+
 export function transactionsPage(orders, termsFor, context) {
   const appReturnField = context.appReturnUrl
     ? `<input type="hidden" name="referrer_uri" value="${e(context.appReturnUrl)}">` : "";
@@ -53,8 +70,8 @@ export function transactionsPage(orders, termsFor, context) {
       / ${e(offer.plan.interval)} unless you cancel before your trial ends.</p>
     ${form("/transactions/enroll", offer.order ? "Resume checkout" : "Start free trial")}</section>` : "";
   return layout("Transactions", `<section class="panel"><h1>Transactions</h1>
-    ${rows ? "<p>View your subscriptions and open Stripe for invoices or receipts.</p>" : "<p>No production subscriptions were found for this account.</p>"}
-    </section>${enrollment}${rows}`, context);
+    ${rows ? "<p>View your subscriptions and open Stripe for invoices or receipts.</p>" : context.checkoutProgress ? "" : "<p>No production subscriptions were found for this account.</p>"}
+    </section>${checkoutNotice(context.checkoutProgress, context.home)}${enrollment}${rows}`, context);
 }
 
 export function catalogPage(app, context, allApps, order) {

@@ -74,6 +74,8 @@ function stripeAdapter({ key, secret, origin, store, getPortalConfiguration, sig
       store.setCustomer(order.id, customer);
     }
     const productUrl = order.app === "research" ? signalProductUrl : undefined;
+    const successUrl = new URL(`${returnPath}?return=checkout`, origin);
+    if (live) successUrl.searchParams.set("order", order.id);
     const session = await stripe.checkout.sessions.create({
       customer,
       mode: "subscription",
@@ -85,7 +87,7 @@ function stripeAdapter({ key, secret, origin, store, getPortalConfiguration, sig
       line_items: [{ price: offerFor(plan, provider), quantity: 1 }],
       client_reference_id: order.id,
       metadata: { suncoast_order: order.id },
-      success_url: `${origin}${returnPath}?return=checkout`,
+      success_url: successUrl.href,
       cancel_url: live ? `${origin}${returnPath}?enroll=1` : productUrl ?? `${origin}/signup/${order.app}`,
     }, { idempotencyKey: `suncoast-billing-checkout-${order.id}` });
     if (session.livemode !== live || !session.url) throw new Error("Stripe Checkout returned an invalid session for this billing mode.");

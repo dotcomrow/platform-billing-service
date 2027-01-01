@@ -1,3 +1,4 @@
+import { resolveFulfillmentCommands } from "./fulfillment.mjs";
 import { matchesSignalGroupRules, signalGroups } from "./google-group-grants.mjs";
 import { previewWorkspaceHandlers } from "./preview-workspace-worker.mjs";
 import { platformAppUrl } from "./signal-handoff.mjs";
@@ -20,6 +21,27 @@ export function acceptsProductionOffer(app, plan) {
       rule.target === provision && !Object.keys(rule.inputs ?? {}).length) &&
     plan.fulfillmentRules.some(rule => rule.event === "access_started" && rule.action === "queue_notification" &&
       rule.target === productionWelcomeKey && !Object.keys(rule.inputs ?? {}).length);
+}
+
+const setupResults = Object.freeze({ grant_group: "verified", run_app_handler: "ready" });
+
+export function productionCheckoutProgress(order, commandsFor) {
+  if (!order?.checkout || !["pending", "active"].includes(order.state)) return null;
+  const plan = JSON.parse(order.snapshot);
+  if (plan.googleGroups !== "prod" || !Array.isArray(plan.fulfillmentRules)) return null;
+  const appName = plan.appName;
+  if (!order.confirmed) return { status: "confirming", appName };
+
+  const commands = commandsFor(order.id).filter(command => command.event === "access_started");
+  const required = resolveFulfillmentCommands(plan, "access_started")
+    .filter(command => Object.hasOwn(setupResults, command.action));
+  const results = required.map(expected => commands.find(command =>
+    command.action === expected.action && command.target === expected.target)?.result);
+  if (results.some(result => ["review_required", "rejected"].includes(result))) return { status: "review", appName };
+  if (required.length && required.every(({ action }, index) => results[index] === setupResults[action])) {
+    return { status: "ready", appName, appUrl: platformAppUrl(plan.appUrl) };
+  }
+  return { status: "preparing", appName };
 }
 
 export function productionFulfillment({ store, getApp, request = fetch, now = Date.now }) {

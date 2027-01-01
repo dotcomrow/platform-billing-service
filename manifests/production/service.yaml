@@ -72,6 +72,8 @@ spec:
               value: http://directus-service.directus.svc.cluster.local:8055
             - name: BILLING_DIRECTUS_TOKEN_FILE
               value: /var/run/billing-catalog/token
+            - name: BILLING_PRODUCTION_PUBLIC_SIGNUP
+              value: "true"
             - name: BILLING_PRODUCTION_TEST_APP
               value: research
             - name: BILLING_PRODUCTION_TEST_PLAN

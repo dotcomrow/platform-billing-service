@@ -179,7 +179,8 @@ Publish the `production` workflow target from the reviewed `prod` revision and
 reconcile `manifests/production` through Argo CD. It uses its own namespace,
 persistent order database, and image tags. The two Production Stripe entries in
 Vault are mounted under the existing runtime environment keys. This deployment
-serves health and verified live Stripe webhooks, with signup and checkout closed.
+serves health and verified live Stripe webhooks. Production enrollment uses
+Transactions and is controlled by the signup configuration below.
 
 Production Transactions can be enabled with `BILLING_ACCOUNT_URL`, the existing
 production `OIDC_ISSUER`, `OIDC_CLIENT_ID`, and `OIDC_CLIENT_SECRET`, and the
@@ -194,22 +195,24 @@ existing Stripe Workbench destination for `https://billing.suncoast.systems/webh
 verify successful delivery of a signed event before inviting the first tester.
 The live destination uses the Checkout and subscription events listed above,
 plus `invoice.paid` and `invoice.payment_failed` to reconcile existing orders.
-### Private production enrollment
+### Production enrollment
 
-Public signup and checkout URLs stay closed. Production Transactions can show
-a private trial button to verified Google identities listed in the
-`platform-billing-production-test-emails` secret. The production catalog reader
-loads the selected plan and current app URL from Directus. An absent or empty
-allowlist disables new private checkouts. Orders that already started can
-finish fulfillment after the list is cleared.
+Set `BILLING_PRODUCTION_PUBLIC_SIGNUP=true` in the production manifest to allow
+verified Google accounts to start the published offer from `/transactions?enroll=1`.
+Use that URL for the public product CTA. Checkout still uses the same-origin POST
+in Transactions. The production catalog reader loads the configured app, plan,
+and current app URL from Directus. With the public flag disabled, verified Google
+accounts listed in the `platform-billing-production-test-emails` secret can still
+start a private checkout. Existing orders continue through fulfillment.
 
 Deploy the production workspace and notification listeners and the scoped
 Vault policy first. After merging this repository, publish both Billing
 workflow targets from `prod`: `preview` updates the shared Google Groups
 image and `production` updates the live Billing image. Verify all four services
 and the two projected secrets before publishing the production offer in Directus.
-Keep the public product CTA disabled. The offer must request workspace creation,
-the exact Signal plan groups, and the production welcome email on access start.
+Enable the public product CTA after verifying the production enrollment page.
+The offer must request workspace creation, the exact Signal plan groups, and the
+production welcome email on access start.
 
 A verified Stripe event starts fulfillment. The order first gets a workspace
 and its storage and app access grants, then uses the shared notification

@@ -23,15 +23,24 @@ const plan = {
 };
 
 test("private enrollment requires the approved Google identity and a complete managed production offer", () => {
-  const emails = new Set([email]);
-  assert.equal(eligibleProductionBuyer(person, emails), true);
-  assert.equal(eligibleProductionBuyer({ ...person, principal: "github:fixture" }, emails), false);
-  assert.equal(eligibleProductionBuyer(person, new Set()), false);
-  assert.equal(eligibleProductionBuyer(null, emails), false);
+  const privateSignup = { emails: new Set([email]) };
+  assert.equal(eligibleProductionBuyer(person, privateSignup), true);
+  assert.equal(eligibleProductionBuyer({ ...person, principal: "github:fixture" }, privateSignup), false);
+  assert.equal(eligibleProductionBuyer(person, { emails: new Set() }), false);
+  assert.equal(eligibleProductionBuyer(null, privateSignup), false);
   assert.equal(acceptsProductionOffer(app, plan), true);
   assert.equal(acceptsProductionOffer({ ...app, managedAppUrl: false }, plan), false);
   assert.equal(acceptsProductionOffer(app, { ...plan, groups: signalGroups("preview") }), false);
   assert.equal(acceptsProductionOffer(app, { ...plan, fulfillmentRules: plan.fulfillmentRules.slice(0, 2) }), false);
+});
+
+test("public production enrollment accepts a new verified Google buyer without an allowlist", () => {
+  const publicSignup = { publicSignup: true };
+  assert.equal(eligibleProductionBuyer(person, publicSignup), true);
+  assert.equal(eligibleProductionBuyer(person), false);
+  assert.equal(eligibleProductionBuyer(null, publicSignup), false);
+  assert.equal(eligibleProductionBuyer({ ...person, principal: "github:fixture" }, publicSignup), false);
+  assert.equal(eligibleProductionBuyer({ ...person, email: null }, publicSignup), false);
 });
 
 test("a signed production trial provisions one workspace, grants both groups and queues one welcome", async () => {

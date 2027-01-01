@@ -22,15 +22,23 @@ export async function createIdentity({ sandbox, authenticate = sandbox, origin, 
     return (!requiresAllowlist && !emails.size) || emails.has(email.toLowerCase());
   }
 
-  let provider;
-  if (authenticate) {
-    if (!settings.OIDC_ISSUER || !settings.OIDC_CLIENT_ID || !settings.OIDC_CLIENT_SECRET ||
-        new URL(settings.OIDC_ISSUER).protocol !== "https:") {
-      throw new Error("Configure the trusted billing OIDC client.");
-    }
-    provider = await oidc.discovery(new URL(settings.OIDC_ISSUER), settings.OIDC_CLIENT_ID,
-      { client_secret: settings.OIDC_CLIENT_SECRET }, oidc.ClientSecretBasic(settings.OIDC_CLIENT_SECRET));
+  if (authenticate && (!settings.OIDC_ISSUER || !settings.OIDC_CLIENT_ID || !settings.OIDC_CLIENT_SECRET ||
+      new URL(settings.OIDC_ISSUER).protocol !== "https:")) {
+    throw new Error("Configure the trusted billing OIDC client.");
   }
+
+  let discovery;
+  function identityProvider() {
+    discovery ??= oidc.discovery(new URL(settings.OIDC_ISSUER), settings.OIDC_CLIENT_ID,
+      { client_secret: settings.OIDC_CLIENT_SECRET }, oidc.ClientSecretBasic(settings.OIDC_CLIENT_SECRET))
+      .catch(error => {
+        discovery = undefined;
+        throw error;
+      });
+    return discovery;
+  }
+  // Live Stripe webhook processing must stay available during a sign-in outage.
+  if (sandbox) await identityProvider();
 
   const redirectUri = `${origin}/auth/callback`;
   function save(res, value, ttl) {
@@ -74,7 +82,7 @@ export async function createIdentity({ sandbox, authenticate = sandbox, origin, 
       const challenge = await oidc.calculatePKCECodeChallenge(verifier);
       sessions.delete(keyOf(req));
       save(res, { verifier, state, nonce, after }, 10 * 60 * 1000);
-      return oidc.buildAuthorizationUrl(provider, {
+      return oidc.buildAuthorizationUrl(await identityProvider(), {
         redirect_uri: redirectUri, response_type: "code", scope: "openid email",
         code_challenge_method: "S256", code_challenge: challenge, state, nonce,
       });
@@ -83,7 +91,7 @@ export async function createIdentity({ sandbox, authenticate = sandbox, origin, 
       const flow = currentSession(req);
       if (!flow?.verifier) throw new Error("Sign-in session expired.");
       sessions.delete(keyOf(req));
-      const result = await oidc.authorizationCodeGrant(provider, url, {
+      const result = await oidc.authorizationCodeGrant(await identityProvider(), url, {
         pkceCodeVerifier: flow.verifier, expectedState: flow.state,
         expectedNonce: flow.nonce, idTokenExpected: true,
       });

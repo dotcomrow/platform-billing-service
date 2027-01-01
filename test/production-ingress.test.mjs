@@ -27,9 +27,10 @@ async function localPort() {
   return port;
 }
 
-function status(port, path, { method = "GET", body, signature, contentType = "application/json" } = {}) {
+function status(port, path, { method = "GET", body, signature, contentType = "application/json", requestOrigin } = {}) {
   return new Promise((resolve, reject) => {
-    const headers = { Host: host, ...(signature ? { "Stripe-Signature": signature } : {}),
+    const headers = { Host: host, ...(requestOrigin ? { Origin: requestOrigin } : {}),
+      ...(signature ? { "Stripe-Signature": signature } : {}),
       ...(body !== undefined ? { "Content-Type": contentType, "Content-Length": Buffer.byteLength(body) } : {}) };
     const accept = response => {
       response.resume();
@@ -53,6 +54,11 @@ test("production exposes health and signed live Stripe events while keeping enro
       PORT: String(port),
       STRIPE_SECRET_KEY: key,
       STRIPE_WEBHOOK_SECRET: secret,
+      BILLING_ACCOUNT_URL: "https://auth.suncoast.systems/realms/external/account/",
+      OIDC_ISSUER: "https://oidc-unavailable.example.test/realms/external",
+      OIDC_CLIENT_ID: "platform-billing-production",
+      OIDC_CLIENT_SECRET: "oidc_offline_fixture",
+      STRIPE_PORTAL_CONFIGURATION_ID: "bpc_offlinefixture",
     },
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -75,6 +81,10 @@ test("production exposes health and signed live Stripe events while keeping enro
   });
 
   assert.equal(await status(port, "/healthz"), 200);
+  assert.equal(await status(port, "/transactions", { method: "HEAD", requestOrigin: "https://auth.suncoast.systems" }), 204);
+  assert.equal(await status(port, "/transactions", { method: "HEAD", requestOrigin: "https://unrelated.example.test" }), 404);
+  assert.equal(await status(port, "/transactions/portal", { method: "POST", requestOrigin: "https://unrelated.example.test" }), 403);
+  assert.equal(await status(port, "/auth/callback"), 401);
   assert.equal(await status(port, "/signup/research?start=1"), 404);
   assert.equal(await status(port, "/checkout/research/storage-1gb"), 404);
   assert.equal(await status(port, "/apps/research/checkout/storage-1gb", { method: "POST" }), 404);

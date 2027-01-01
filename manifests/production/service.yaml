@@ -68,6 +68,14 @@ spec:
               value: 0.0.0.0
             - name: BILLING_DB
               value: /var/lib/billing/billing.sqlite
+            - name: BILLING_ACCOUNT_URL
+              value: https://auth.suncoast.systems/realms/external/account/
+            - name: OIDC_ISSUER
+              value: https://auth.suncoast.systems/realms/external
+            - name: OIDC_CLIENT_ID
+              value: platform-billing-production
+            - name: STRIPE_PORTAL_CONFIGURATION_ID
+              value: bpc_1Us8XjHlRDjQai08uixWMn6e
           envFrom:
             - secretRef:
                 name: platform-billing-production-runtime

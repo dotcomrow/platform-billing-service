@@ -28,3 +28,26 @@ spec:
         - serviceName: platform-billing-production
           servicePort: 4311
           resolveGranularity: service
+    - name: billing-production-transactions
+      match:
+        hosts: [billing.suncoast.systems]
+        paths: [/transactions, /auth/callback, /assets/billing.css]
+        methods: [GET, HEAD]
+      backends:
+        - serviceName: platform-billing-production
+          servicePort: 4311
+          resolveGranularity: service
+    - name: billing-production-customer-portal
+      match:
+        hosts: [billing.suncoast.systems]
+        paths: [/transactions/portal]
+        methods: [POST]
+      plugins:
+        - name: client-control
+          enable: true
+          config:
+            max_body_size: 4096
+      backends:
+        - serviceName: platform-billing-production
+          servicePort: 4311
+          resolveGranularity: service

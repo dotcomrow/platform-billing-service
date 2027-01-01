@@ -33,7 +33,7 @@ export function stripeLive(options, client) {
   return stripeAdapter(options, true, client);
 }
 
-function stripeAdapter({ key, secret, origin, store, getPortalConfiguration, signalProductUrl }, live, client) {
+function stripeAdapter({ key, secret, origin, store, getPortalConfiguration, signalProductUrl, portalReturnUrl }, live, client) {
   const expectedKey = live ? /^(sk|rk)_live_/ : /^(sk|rk)_test_/;
   if (!expectedKey.test(key ?? "") || !/^whsec_/.test(secret ?? "")) {
     throw new Error("Configure Stripe credentials for this billing mode.");
@@ -109,7 +109,7 @@ function stripeAdapter({ key, secret, origin, store, getPortalConfiguration, sig
     assertProvider(order);
     const returnPage = new URL("/profile?return=portal", origin);
     if (signalProductUrl) returnPage.searchParams.set("app", order.app);
-    const returnUrl = returnPage.href;
+    const returnUrl = portalReturnUrl ?? returnPage.href;
     const configuration = await validPortalConfiguration();
     const session = await stripe.billingPortal.sessions.create({
       customer: order.customer, return_url: returnUrl,

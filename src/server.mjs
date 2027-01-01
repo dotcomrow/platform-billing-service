@@ -11,7 +11,7 @@ import { openStore } from "./store.mjs";
 import { signalHandoff, signalPreviewUrl } from "./signal-handoff.mjs";
 import { previewNotificationWorker } from "./preview-notifications.mjs";
 import { previewWorkspaceHandlers, previewWorkspaceWorker } from "./preview-workspace-worker.mjs";
-import { cancellationPage, catalogPage, demoCheckout, layout, profilePage } from "./views.mjs";
+import { cancellationPage, catalogPage, demoCheckout, layout, profilePage, transactionsPage } from "./views.mjs";
 
 const settings = process.env;
 const readPreviewEmails = previewEmailReader(settings);
@@ -62,7 +62,10 @@ if (accountUrl && (accountUrl.protocol !== "https:" || accountUrl.username || ac
 const handoff = hostedPreview && settings.BILLING_SIGNAL_PRODUCT_URL
   ? signalHandoff(settings.BILLING_SIGNAL_PRODUCT_URL, accountUrl) : null;
 const getCatalog = slug => cms ? cms.catalog(slug) : localCatalog;
-const home = handoff?.productUrl ?? (localCatalog?.size ? `/signup/${localCatalog.keys().next().value}` : "/");
+const liveTransactions = live && Boolean(accountUrl);
+const accountTransactionsUrl = liveTransactions ? new URL(accountUrl) : null;
+if (accountTransactionsUrl) accountTransactionsUrl.hash = "suncoast-transactions";
+const home = liveTransactions ? "/transactions" : handoff?.productUrl ?? (localCatalog?.size ? `/signup/${localCatalog.keys().next().value}` : "/");
 const groupOrigin = settings.BILLING_GOOGLE_GROUPS_ORIGIN;
 const membership = hostedPreview && groupOrigin ? signalMembershipClient(groupOrigin) : null;
 if (membership) {
@@ -79,7 +82,7 @@ if (notificationOrigin) {
   setInterval(() => void runNotifications(), 4000).unref();
 }
 const portalConfiguration = settings.STRIPE_PORTAL_CONFIGURATION_ID;
-if (portalConfiguration && !/^bpc_[A-Za-z0-9]+$/.test(portalConfiguration)) {
+if ((liveTransactions || portalConfiguration) && !/^bpc_[A-Za-z0-9]+$/.test(portalConfiguration ?? "")) {
   throw new Error("Use a Stripe Customer Portal configuration ID.");
 }
 const checkoutProvider = settings.BILLING_CHECKOUT_PROVIDER ?? "stripe";
@@ -90,10 +93,11 @@ if (stripeEnabled && (checkoutProvider === "stripe" || settings.STRIPE_SECRET_KE
     key: settings.STRIPE_SECRET_KEY, secret: settings.STRIPE_WEBHOOK_SECRET, origin, store,
     getPortalConfiguration: cms ? () => cms.portalConfiguration(origin) : () => portalConfiguration,
     signalProductUrl: handoff?.productUrl,
+    portalReturnUrl: accountTransactionsUrl?.href,
   }));
 }
 const providers = stripeEnabled ? billingProviders(adapters, checkoutProvider, store) : null;
-const identity = await createIdentity({ sandbox, origin, settings, readPreviewEmails });
+const identity = await createIdentity({ sandbox, authenticate: sandbox || liveTransactions, origin, settings, readPreviewEmails });
 const formDestinations = sandbox
   ? `'self' ${new URL(settings.OIDC_ISSUER).origin} https://accounts.google.com ${providers.origins.join(" ")}`
   : "'self'";
@@ -147,10 +151,10 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
     `default-src 'none'; style-src 'self'; img-src 'self' https:; form-action ${formDestinations}; base-uri 'none'; frame-ancestors 'none'`);
 
   const method = request.method;
-  const context = { sandbox, person: null, home, accountUrl, providers };
+  const context = { sandbox, live, person: null, home, accountUrl: accountTransactionsUrl ?? accountUrl, providers };
   const problem = (heading, explanation, status) => html(response,
     layout(heading, `<section class="panel"><h1>${heading}</h1><p>${explanation}</p>
-    <a href="${home}">Return to plans</a></section>`, context), status);
+    <a href="${home}">${live ? "Return to Transactions" : "Return to plans"}</a></section>`, context), status);
 
   async function accountTransactions(appKey, status) {
     let appUrl;
@@ -254,9 +258,47 @@ createServer({ requestTimeout: 25000, headersTimeout: 10000 }, async (request, r
       }
       return response.writeHead(204).end();
     }
-    // Live ingress is initially limited to health and authenticated Stripe
-    // events. Enrollment is released separately with identity and fulfillment.
-    if (live) return response.writeHead(404).end();
+    if (live) {
+      if (!liveTransactions) return response.writeHead(404).end();
+      if (method === "HEAD" && path === "/transactions") {
+        response.setHeader("Vary", "Origin");
+        if (request.headers.origin !== accountUrl.origin) return response.writeHead(404).end();
+        response.setHeader("Access-Control-Allow-Origin", accountUrl.origin);
+        return response.writeHead(204).end();
+      }
+      if (method === "GET" && path === "/assets/billing.css") {
+        const [file, type] = files.get(path);
+        if (!existsSync(file)) return response.writeHead(404).end();
+        response.writeHead(200, { "Content-Type": type });
+        return createReadStream(file).on("error", () => response.destroy()).pipe(response);
+      }
+      if (method === "GET" && path === "/auth/callback") {
+        try {
+          await identity.callback(request, response, url);
+        } catch {
+          return problem("Sign-in could not be completed", "Open Transactions and sign in to your Suncoast account again.", 401);
+        }
+        return redirect(response, "/transactions");
+      }
+      if (method === "GET" && path === "/transactions") {
+        const person = await identity.current(request);
+        if (!person?.account) return redirect(response, await identity.begin(request, response, "/transactions"));
+        return html(response, transactionsPage(store.transactions(person.account), store.terms, context));
+      }
+      if (method === "POST" && path === "/transactions/portal") {
+        if (request.headers.origin !== origin) return response.writeHead(403).end();
+        const mediaType = request.headers["content-type"]?.split(";", 1)[0].trim().toLowerCase();
+        if (mediaType !== "application/x-www-form-urlencoded") return response.writeHead(415).end();
+        const person = await identity.current(request);
+        if (!person?.account) return redirect(response, "/transactions");
+        const orderId = new URLSearchParams((await body(request)).toString()).get("order");
+        const order = orderId && store.transaction(person.account, orderId);
+        if (!order) return problem("Subscription unavailable", "This subscription could not be found for your account.", 404);
+        const provider = providers.forOrder(order);
+        return redirectForProvider(response, provider, await provider.portal(order));
+      }
+      return response.writeHead(404).end();
+    }
     if (method === "POST" && request.headers.origin !== origin) return response.writeHead(403).end();
     if (method === "GET" && files.has(path)) {
       const [file, type] = files.get(path);

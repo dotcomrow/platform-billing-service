@@ -6,7 +6,8 @@ const token = () => randomBytes(32).toString("base64url");
 const lifetime = 2 * 60 * 60 * 1000;
 const emailAddress = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export async function createIdentity({ sandbox, origin, settings, readPreviewEmails = previewEmailReader(settings) }) {
+export async function createIdentity({ sandbox, authenticate = sandbox, origin, settings,
+  readPreviewEmails = previewEmailReader(settings) }) {
   const cookie = origin.startsWith("https:") ? "__Host-suncoast-billing" : "suncoast-billing";
   const secure = cookie.startsWith("__Host-") ? "; Secure" : "";
   const sessions = new Map();
@@ -21,15 +22,23 @@ export async function createIdentity({ sandbox, origin, settings, readPreviewEma
     return (!requiresAllowlist && !emails.size) || emails.has(email.toLowerCase());
   }
 
-  let provider;
-  if (sandbox) {
-    if (!settings.OIDC_ISSUER || !settings.OIDC_CLIENT_ID || !settings.OIDC_CLIENT_SECRET ||
-        new URL(settings.OIDC_ISSUER).protocol !== "https:") {
-      throw new Error("Configure the trusted Google-only Suncoast OIDC client for sandbox mode.");
-    }
-    provider = await oidc.discovery(new URL(settings.OIDC_ISSUER), settings.OIDC_CLIENT_ID,
-      { client_secret: settings.OIDC_CLIENT_SECRET }, oidc.ClientSecretBasic(settings.OIDC_CLIENT_SECRET));
+  if (authenticate && (!settings.OIDC_ISSUER || !settings.OIDC_CLIENT_ID || !settings.OIDC_CLIENT_SECRET ||
+      new URL(settings.OIDC_ISSUER).protocol !== "https:")) {
+    throw new Error("Configure the trusted billing OIDC client.");
   }
+
+  let discovery;
+  function identityProvider() {
+    discovery ??= oidc.discovery(new URL(settings.OIDC_ISSUER), settings.OIDC_CLIENT_ID,
+      { client_secret: settings.OIDC_CLIENT_SECRET }, oidc.ClientSecretBasic(settings.OIDC_CLIENT_SECRET))
+      .catch(error => {
+        discovery = undefined;
+        throw error;
+      });
+    return discovery;
+  }
+  // Live Stripe webhook processing must stay available during a sign-in outage.
+  if (sandbox) await identityProvider();
 
   const redirectUri = `${origin}/auth/callback`;
   function save(res, value, ttl) {
@@ -59,7 +68,7 @@ export async function createIdentity({ sandbox, origin, settings, readPreviewEma
       return null;
     },
     demo(req, res) {
-      if (sandbox) throw new Error("Demo identity unavailable.");
+      if (authenticate) throw new Error("Demo identity unavailable.");
       const existing = currentSession(req);
       if (existing?.account) return existing;
       return save(res, {
@@ -73,7 +82,7 @@ export async function createIdentity({ sandbox, origin, settings, readPreviewEma
       const challenge = await oidc.calculatePKCECodeChallenge(verifier);
       sessions.delete(keyOf(req));
       save(res, { verifier, state, nonce, after }, 10 * 60 * 1000);
-      return oidc.buildAuthorizationUrl(provider, {
+      return oidc.buildAuthorizationUrl(await identityProvider(), {
         redirect_uri: redirectUri, response_type: "code", scope: "openid email",
         code_challenge_method: "S256", code_challenge: challenge, state, nonce,
       });
@@ -82,7 +91,7 @@ export async function createIdentity({ sandbox, origin, settings, readPreviewEma
       const flow = currentSession(req);
       if (!flow?.verifier) throw new Error("Sign-in session expired.");
       sessions.delete(keyOf(req));
-      const result = await oidc.authorizationCodeGrant(provider, url, {
+      const result = await oidc.authorizationCodeGrant(await identityProvider(), url, {
         pkceCodeVerifier: flow.verifier, expectedState: flow.state,
         expectedNonce: flow.nonce, idTokenExpected: true,
       });
@@ -91,7 +100,7 @@ export async function createIdentity({ sandbox, origin, settings, readPreviewEma
           typeof claims.email !== "string" || !emailAddress.test(claims.email)) {
         throw new Error("A verified Google email is required.");
       }
-      if (!await emailAllowed(claims.email)) {
+      if (sandbox && !await emailAllowed(claims.email)) {
         throw new Error("This account is not configured for sandbox checkout.");
       }
       const principal = typeof claims.suncoast_identity_id === "string" &&

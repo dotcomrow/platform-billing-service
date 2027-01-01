@@ -13,18 +13,6 @@ const liveWebhookTypes = new Set([...completionEvents, ...terminationEvents, ...
 const entitledStatuses = new Set(["active", "past_due"]);
 const endedStatuses = new Set(["canceled", "unpaid", "incomplete_expired", "paused"]);
 
-function requestedTrialCancellation(event) {
-  if (event.type !== "customer.subscription.updated") return null;
-  const { object, previous_attributes: previous } = event.data;
-  if (object.status !== "trialing" || object.cancellation_details?.reason !== "cancellation_requested" ||
-      !Number.isSafeInteger(object.canceled_at)) {
-    return null;
-  }
-  const scheduledDate = Number.isSafeInteger(object.cancel_at) && previous?.cancel_at === null;
-  const scheduledPeriodEnd = object.cancel_at_period_end === true && previous?.cancel_at_period_end === false;
-  return scheduledDate || scheduledPeriodEnd ? object : null;
-}
-
 export const stripePortalOrigin = "https://billing.stripe.com";
 
 export function stripeSandbox(options, client) {
@@ -129,7 +117,7 @@ function stripeAdapter({ key, secret, origin, store, getPortalConfiguration, sig
     return session.url;
   }
 
-  async function syncSubscription(order, id, { paid = false, trialCheckout = false, cancellationRequest = null } = {}) {
+  async function syncSubscription(order, id, { paid = false, trialCheckout = false } = {}) {
     const subscription = await stripe.subscriptions.retrieve(id);
     if (subscription.livemode !== live || subscription.customer !== order.customer) throw new Error("Subscription mismatch.");
     const plan = JSON.parse(order.snapshot);
@@ -144,20 +132,9 @@ function stripeAdapter({ key, secret, origin, store, getPortalConfiguration, sig
     const trialActive = trialEnd !== null && trialEnd > Date.now() / 1000;
     if (trialCheckout && !trialActive) return;
 
-    // Stripe uses either a cancellation date or the period-end flag in the portal.
-    // Check the current state so a delayed event cannot end paid or resumed access.
-    if (cancellationRequest && order.confirmed && order.state === "active" && trialActive &&
-        subscription.cancellation_details?.reason === "cancellation_requested" &&
-        subscription.canceled_at === cancellationRequest.canceled_at &&
-        subscription.cancel_at === cancellationRequest.cancel_at &&
-        subscription.cancel_at_period_end === cancellationRequest.cancel_at_period_end) {
-      await stripe.subscriptions.cancel(id, { invoice_now: false, prorate: false });
-      return syncSubscription(order, id);
-    }
-
     const active = trialActive || entitledStatuses.has(subscription.status);
     if (active || endedStatuses.has(subscription.status)) {
-      const periodEnd = item.current_period_end;
+      const periodEnd = item.current_period_end ?? subscription.current_period_end;
       const cancelAt = subscription.cancel_at ?? (subscription.cancel_at_period_end ? periodEnd : null);
       store.applySubscription(order.id, id, active, paid,
         { periodEnd, cancelAt, trialEnd, trialVerified: trialCheckout, canceled: subscription.status === "canceled" });
@@ -212,9 +189,7 @@ function stripeAdapter({ key, secret, origin, store, getPortalConfiguration, sig
       await syncSubscription(order, session.subscription, { paid, trialCheckout });
     } else if (subscriptionEvents.has(event.type)) {
       const order = store.subscription(provider, object.id);
-      if (order) await syncSubscription(order, object.id, {
-        cancellationRequest: requestedTrialCancellation(event),
-      });
+      if (order) await syncSubscription(order, object.id);
     } else if (live && invoiceEvents.has(event.type)) {
       // Snapshot events can use the legacy Invoice subscription field or the
       // current parent.subscription_details shape. Only reconcile linked orders.

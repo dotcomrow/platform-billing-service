@@ -13,6 +13,13 @@ const money = (amount, currency) => new Intl.NumberFormat("en-US", {
 const billingDate = timestamp => new Intl.DateTimeFormat("en-US", {
   dateStyle: "long", timeZone: "America/New_York",
 }).format(timestamp * 1000);
+function cancellationTiming(terms) {
+  if (terms?.trial_end > Date.now() / 1000) {
+    return "Canceling before the trial ends avoids the first charge. Access continues through the end of the trial.";
+  }
+  return "Cancellation stops renewal. Access continues through the end of the paid period.";
+}
+
 const form = (path, title, cls = "button") =>
   `<form method="post" action="${e(path)}"><button class="${cls}">${e(title)}</button></form>`;
 
@@ -54,10 +61,16 @@ export function transactionsPage(orders, termsFor, context) {
   const rows = orders.map(order => {
     const plan = JSON.parse(order.snapshot);
     const terms = termsFor(order.id);
-    const trial = order.state === "active" && terms?.trial_end > Date.now() / 1000;
-    const status = order.state === "ended" ? "Ended" : trial ? `Trial ends ${billingDate(terms.trial_end)}` : "Active";
+    const active = order.state === "active";
+    const scheduledEnd = active ? terms?.cancel_at : null;
+    const trial = active && terms?.trial_end > Date.now() / 1000;
+    const status = !active ? "Ended" : scheduledEnd ? `Access ends ${billingDate(scheduledEnd)}`
+      : trial ? `Trial ends ${billingDate(terms.trial_end)}` : "Active";
+    const cancellation = scheduledEnd ? "Cancellation scheduled. Your subscription won’t renew."
+      : active ? cancellationTiming(terms) : "";
     return `<article class="panel"><h2>${e(plan.appName)} · ${e(plan.name)}</h2>
       <p>${e(status)}</p><p>${money(plan.minorAmount, plan.currency)} / ${e(plan.interval)}</p>
+      ${cancellation ? `<p>${e(cancellation)}</p>` : ""}
       <form method="post" action="/transactions/portal">
         <input type="hidden" name="order" value="${e(order.id)}">
         ${appReturnField}
@@ -185,9 +198,7 @@ export function profilePage(store, context, { returned, cancel }) {
 export function cancellationPage(order, terms, context) {
   const plan = JSON.parse(order.snapshot);
   const details = context.sandbox
-    ? terms?.trial_end
-      ? `Canceling before ${billingDate(terms.trial_end)} stops the first charge. Stripe will show when access ends.`
-      : "Cancellation stops renewal. Access continues through the end of the paid period."
+    ? cancellationTiming(terms)
     : `This sample subscription won’t renew. Access continues until ${billingDate(terms.period_end)}.`;
   const action = context.sandbox
     ? form(`/profile/subscriptions/${order.id}/cancel`, "Continue cancellation")

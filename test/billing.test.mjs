@@ -378,14 +378,13 @@ test("sandbox fulfillment checks the authoritative checkout and closes access af
   assert.equal(store.groups(order.id).length, 0);
 });
 
-test("Signal's 30-day card-required trial grants access after confirmed checkout without a paid receipt", async () => {
+test("a confirmed card-required trial keeps access until Stripe’s scheduled cancellation takes effect", async () => {
   const store = openStore(":memory:", "sandbox");
   const trialPlan = { ...plan, trialDays: 30, minorAmount: 999 };
   const order = store.reserve(orderOwner, app, trialPlan);
   const requestedAt = Math.floor(Date.now() / 1000);
   const end = requestedAt + 30 * 86400;
   let checkoutInput;
-  let immediateAttempts = 0;
   const session = {
     id: "cs_test_trial", livemode: false, url: "https://checkout.stripe.com/c/pay/trial",
     mode: "subscription", status: "complete", customer: "cus_trial", client_reference_id: order.id,
@@ -408,14 +407,7 @@ test("Signal's 30-day card-required trial grants access after confirmed checkout
     } },
     subscriptions: {
       retrieve: async () => subscription,
-      cancel: async (id, options) => {
-        assert.equal(id, session.subscription);
-        assert.deepEqual(options, { invoice_now: false, prorate: false });
-        immediateAttempts += 1;
-        if (immediateAttempts === 1) throw new Error("Stripe retry fixture");
-        subscription.status = "canceled";
-        return subscription;
-      },
+      cancel: async () => assert.fail("Stripe manages the scheduled cancellation."),
     },
   };
   const payment = stripeSandbox({ ...settings, store }, client);
@@ -453,36 +445,22 @@ test("Signal's 30-day card-required trial grants access after confirmed checkout
     },
   };
 
-  // A delayed request must not end a trial after the customer withdrew it.
-  await payment.handleEvent(updated);
-  assert.equal(immediateAttempts, 0);
+  Object.assign(subscription, updated.data.object);
+  await Promise.all([payment.handleEvent(updated), payment.handleEvent(updated)]);
   assert.equal(store.get(order.id).state, "active");
-
-  Object.assign(subscription, updated.data.object, { status: "active" });
-  await payment.handleEvent(updated);
-  assert.equal(immediateAttempts, 0);
+  assert.equal(store.terms(order.id).trial_end, end);
   assert.equal(store.terms(order.id).cancel_at, end);
   assert.equal(store.groups(order.id).length, 2);
 
-  Object.assign(subscription, updated.data.object, { canceled_at: requestedAt + 1 });
+  // A delayed event must honor the current Stripe state after the customer resumes the trial.
+  subscription.cancel_at = null;
   await payment.handleEvent(updated);
-  assert.equal(immediateAttempts, 0);
-
-  Object.assign(subscription, updated.data.object);
-  await payment.handleEvent({ ...updated, data: {
-    ...updated.data, previous_attributes: { cancellation_details: { feedback: null } },
-  } });
-  assert.equal(immediateAttempts, 0);
-
-  await assert.rejects(payment.handleEvent(updated), /Stripe retry fixture/);
   assert.equal(store.get(order.id).state, "active");
-  await Promise.all([payment.handleEvent(updated), payment.handleEvent(updated)]);
-  assert.equal(immediateAttempts, 2);
+  assert.equal(store.terms(order.id).cancel_at, null);
+  assert.equal(store.groups(order.id).length, 2);
+
+  subscription.status = "canceled";
+  await payment.handleEvent({ type: "customer.subscription.deleted", data: { object: { id: subscription.id } } });
   assert.equal(store.get(order.id).state, "ended");
   assert.equal(store.groups(order.id).length, 0);
-
-  // Stripe later delivers the same effective end through its normal webhook.
-  await payment.handleEvent({ type: "customer.subscription.deleted", data: { object: { id: subscription.id } } });
-  assert.equal(immediateAttempts, 2);
-  assert.equal(store.get(order.id).state, "ended");
 });

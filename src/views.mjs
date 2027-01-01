@@ -16,7 +16,7 @@ const billingDate = timestamp => new Intl.DateTimeFormat("en-US", {
 const form = (path, title, cls = "button") =>
   `<form method="post" action="${e(path)}"><button class="${cls}">${e(title)}</button></form>`;
 
-export function layout(title, content, { sandbox, person, home, accountUrl }) {
+export function layout(title, content, { sandbox, live, person, home, accountUrl }) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8">
     <meta name="viewport" content="width=device-width,initial-scale=1">
     <title>${e(title)} · Suncoast Systems</title><link rel="stylesheet" href="/assets/billing.css"></head>
@@ -26,9 +26,27 @@ export function layout(title, content, { sandbox, person, home, accountUrl }) {
         : person?.account ? '<a class="nav-link" href="/profile">Subscriptions</a>' : ""}
     </div></header>
     <main class="wrap"><div class="notice"><span class="dot" aria-hidden="true"></span>
-      ${sandbox ? "Billing sandbox · Test payments" : "Billing preview · Sample pricing and simulated payments"}
+      ${live ? "Production billing" : sandbox ? "Billing sandbox · Test payments" : "Billing preview · Sample pricing and simulated payments"}
     </div>${content}</main>
-    <footer class="wrap footer">Suncoast Systems <span>Subscription preview</span></footer></body></html>`;
+    <footer class="wrap footer">Suncoast Systems <span>${live ? "Subscriptions" : "Subscription preview"}</span></footer></body></html>`;
+}
+
+export function transactionsPage(orders, termsFor, context) {
+  const rows = orders.map(order => {
+    const plan = JSON.parse(order.snapshot);
+    const terms = termsFor(order.id);
+    const trial = order.state === "active" && terms?.trial_end > Date.now() / 1000;
+    const status = order.state === "ended" ? "Ended" : trial ? `Trial ends ${billingDate(terms.trial_end)}` : "Active";
+    return `<article class="panel"><h2>${e(plan.appName)} · ${e(plan.name)}</h2>
+      <p>${e(status)}</p><p>${money(plan.minorAmount, plan.currency)} / ${e(plan.interval)}</p>
+      <form method="post" action="/transactions/portal">
+        <input type="hidden" name="order" value="${e(order.id)}">
+        <button class="button">Manage subscription and invoices</button>
+      </form></article>`;
+  }).join("");
+  return layout("Transactions", `<section class="panel"><h1>Transactions</h1>
+    ${rows ? "<p>View your subscriptions and open Stripe for invoices or receipts.</p>" : "<p>No production subscriptions were found for this account.</p>"}
+    </section>${rows}`, context);
 }
 
 export function catalogPage(app, context, allApps, order) {

@@ -10,6 +10,8 @@ import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import Stripe from "stripe";
 import { stripeLive } from "../src/checkout.mjs";
+import { openStore } from "../src/store.mjs";
+import { transactionsPage } from "../src/views.mjs";
 
 const key = "rk_live_offline_fixture";
 const secret = "whsec_offline_fixture";
@@ -102,6 +104,38 @@ test("production exposes health and signed live Stripe events while keeping enro
     assert.equal(db.prepare("SELECT count(*) AS total FROM orders").get().total, 0);
   } finally {
     db.close();
+  }
+});
+
+test("production transaction history only exposes confirmed orders for the signed-in subject", () => {
+  const store = openStore(":memory:", "production");
+  const issuer = "https://auth.example.test/realms/external";
+  const first = { account: JSON.stringify([issuer, "subject-a"]), email: "shared@example.test" };
+  const second = { account: JSON.stringify([issuer, "subject-b"]), email: first.email };
+  const app = { key: "signal", name: "Signal", appUrl: "https://app.example.test" };
+  const plan = { key: "storage", name: "Storage plan", currency: "USD", minorAmount: 999, interval: "month", groups: [] };
+  const trial = store.reserve(first, app, plan);
+  const other = store.reserve(second, app, { ...plan, name: "Other account plan" });
+  const pending = store.reserve(first, { ...app, key: "pending" }, plan);
+  store.setCustomer(trial.id, "cus_owner");
+  store.setCustomer(other.id, "cus_other");
+  store.setCustomer(pending.id, "cus_pending");
+  const trialEnd = Math.floor(Date.now() / 1000) + 30 * 86400;
+  store.applySubscription(trial.id, "sub_owner", true, false, { trialVerified: true, periodEnd: trialEnd, trialEnd });
+  store.applySubscription(other.id, "sub_other", true, true);
+
+  assert.deepEqual(store.transactions(first.account).map(order => order.id), [trial.id]);
+  assert.equal(store.transaction(first.account, other.id), undefined);
+  assert.equal(store.transaction(first.account, pending.id), undefined);
+  assert.equal(store.transaction(first.account, trial.id).customer, "cus_owner");
+  const html = transactionsPage(store.transactions(first.account), store.terms, {
+    live: true, home: "/transactions", accountUrl: new URL("https://auth.example.test/realms/external/account/#suncoast-transactions"),
+  });
+  assert.match(html, /Signal · Storage plan/);
+  assert.match(html, /Trial ends/);
+  assert.match(html, /action="\/transactions\/portal"/);
+  for (const privateValue of [other.id, pending.id, "cus_owner", "cus_other", "sub_owner", first.email]) {
+    assert.ok(!html.includes(privateValue));
   }
 });
 

@@ -6,7 +6,8 @@ const token = () => randomBytes(32).toString("base64url");
 const lifetime = 2 * 60 * 60 * 1000;
 const emailAddress = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
-export async function createIdentity({ sandbox, origin, settings, readPreviewEmails = previewEmailReader(settings) }) {
+export async function createIdentity({ sandbox, authenticate = sandbox, origin, settings,
+  readPreviewEmails = previewEmailReader(settings) }) {
   const cookie = origin.startsWith("https:") ? "__Host-suncoast-billing" : "suncoast-billing";
   const secure = cookie.startsWith("__Host-") ? "; Secure" : "";
   const sessions = new Map();
@@ -22,10 +23,10 @@ export async function createIdentity({ sandbox, origin, settings, readPreviewEma
   }
 
   let provider;
-  if (sandbox) {
+  if (authenticate) {
     if (!settings.OIDC_ISSUER || !settings.OIDC_CLIENT_ID || !settings.OIDC_CLIENT_SECRET ||
         new URL(settings.OIDC_ISSUER).protocol !== "https:") {
-      throw new Error("Configure the trusted Google-only Suncoast OIDC client for sandbox mode.");
+      throw new Error("Configure the trusted billing OIDC client.");
     }
     provider = await oidc.discovery(new URL(settings.OIDC_ISSUER), settings.OIDC_CLIENT_ID,
       { client_secret: settings.OIDC_CLIENT_SECRET }, oidc.ClientSecretBasic(settings.OIDC_CLIENT_SECRET));
@@ -59,7 +60,7 @@ export async function createIdentity({ sandbox, origin, settings, readPreviewEma
       return null;
     },
     demo(req, res) {
-      if (sandbox) throw new Error("Demo identity unavailable.");
+      if (authenticate) throw new Error("Demo identity unavailable.");
       const existing = currentSession(req);
       if (existing?.account) return existing;
       return save(res, {
@@ -91,7 +92,7 @@ export async function createIdentity({ sandbox, origin, settings, readPreviewEma
           typeof claims.email !== "string" || !emailAddress.test(claims.email)) {
         throw new Error("A verified Google email is required.");
       }
-      if (!await emailAllowed(claims.email)) {
+      if (sandbox && !await emailAllowed(claims.email)) {
         throw new Error("This account is not configured for sandbox checkout.");
       }
       const principal = typeof claims.suncoast_identity_id === "string" &&

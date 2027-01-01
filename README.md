@@ -181,6 +181,14 @@ persistent order database, and image tags. The two Production Stripe entries in
 Vault are mounted under the existing runtime environment keys. This deployment
 serves health and verified live Stripe webhooks, with signup and checkout closed.
 
+Production Transactions can be enabled with `BILLING_ACCOUNT_URL`, the existing
+production `OIDC_ISSUER`, `OIDC_CLIENT_ID`, and `OIDC_CLIENT_SECRET`, and the
+verified live `STRIPE_PORTAL_CONFIGURATION_ID` from production billing settings.
+The production restricted Stripe key needs Customer Portal Write. The Account
+Console links to `/transactions`, where Billing verifies the Keycloak sign-in and
+reads only confirmed orders for that issuer and subject. The customer's
+subscription and invoices open through Stripe's hosted portal.
+
 Check `GET /healthz` and confirm unsigned webhook requests are rejected. At the
 existing Stripe Workbench destination for `https://billing.suncoast.systems/webhooks/stripe`,
 verify successful delivery of a signed event before inviting the first tester.

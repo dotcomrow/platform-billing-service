@@ -80,6 +80,8 @@ export function openStore(file, mode = "demo") {
   const orders = `SELECT id, account, email, app, plan, snapshot, state, provider, customer,
     provider_checkout AS checkout, provider_subscription AS subscription, confirmed FROM orders`;
   const get = id => sql(`${orders} WHERE id = ?`, "get", id);
+  const confirmedTransactions = `${orders} WHERE account = ? AND confirmed = 1
+    AND state IN ('active', 'ended') AND customer IS NOT NULL AND provider_subscription IS NOT NULL`;
   const open = (account, app) => sql(
     `${orders} WHERE account = ? AND app = ? AND state IN ('pending', 'active')`,
     "get", account, app,
@@ -96,6 +98,8 @@ export function openStore(file, mode = "demo") {
 
   return {
     get, open,
+    transactions: account => sql(`${confirmedTransactions} ORDER BY rowid DESC`, "all", account),
+    transaction: (account, id) => sql(`${confirmedTransactions} AND id = ?`, "get", account, id),
     hasStripeWebhookReceipt: id => Boolean(sql(
       "SELECT 1 FROM stripe_webhook_receipts WHERE event_id = ?", "get", id,
     )),
